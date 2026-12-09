@@ -210,9 +210,9 @@ A reference-quality submission scores **≥ 10/12** with no zero rows.
   argues for dot-product scoring over learned similarity in retrieval,
   with implications for the two-tower patterns in mod-104.
 - **Reproducibility code.** The authors of Dacrema et al. publish code
-  and configs for the comparison; <!-- needs-research: verify current
-  canonical URL before linking in finalized module --> use it as a
-  reference for how to structure an honest comparison repo.
+  and configs for the comparison at
+  <https://github.com/MaurizioFD/RecSys2019_DeepLearning_Evaluation>;
+  use it as a reference for how to structure an honest comparison repo.
 - **NIST AI RMF, `MEASURE` function.** Not required reading for the
   mechanics, but the "measure rigor" principles map directly onto
   Dacrema's methodology. <https://www.nist.gov/itl/ai-risk-management-framework>

@@ -224,6 +224,7 @@ A reference-quality submission scores **≥ 10/12** with no zero rows.
   Approaches.* RecSys 2019 — documents the sampled-negatives evaluation
   problem and shows tuned BPR-MF is competitive with much more complex
   models. Used extensively in exercise-05.
-- **Liu, Yang, Steck, Jannach (2024-era surveys).** General overviews of
-  pairwise vs pointwise vs listwise losses in recommendation;
-  <!-- needs-research: cite a specific, named survey paper here before promoting this line -->
+- **Tie-Yan Liu (2009).** *Learning to Rank for Information Retrieval.*
+  Foundations and Trends in Information Retrieval 3(3):225–331 — the
+  canonical survey framing pointwise vs pairwise vs listwise losses,
+  which BPR extends to implicit-feedback recommendation.
