@@ -189,9 +189,9 @@ for another surface without re-measuring.
 
 For very recent events (same session as the request), the system
 can concatenate **recent events + batch user embedding** at
-retrieval time. Pinterest and others call this pattern "long-term
-+ short-term"; the short-term stream is cheap to run online
-because it only consumes the last few events.
+retrieval time. Pinterest and others call this pattern
+"long-term + short-term"; the short-term stream is cheap to run
+online because it only consumes the last few events.
 
 ### 2.6 Single-vector vs multi-vector user representation
 
