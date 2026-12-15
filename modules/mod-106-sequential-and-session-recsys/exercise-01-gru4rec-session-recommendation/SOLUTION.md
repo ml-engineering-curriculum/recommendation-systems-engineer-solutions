@@ -193,30 +193,28 @@ class SessionParallelBatcher:
     def __iter__(self):
         lanes = [None] * self.B
         offsets = [0] * self.B
-        active = [False] * self.B
         cursor = 0
         # seed lanes
         for b in range(self.B):
             lanes[b] = self.order[cursor]
             cursor += 1
-            active[b] = True
 
         while True:
             x = np.zeros(self.B, dtype=np.int64)
             y = np.zeros(self.B, dtype=np.int64)
             reset_mask = np.zeros(self.B, dtype=bool)
-            active_mask = np.zeros(self.B, dtype=bool)
             for b in range(self.B):
-                if not active[b]:
-                    continue
                 s = self.sessions[lanes[b]]
                 t = offsets[b]
                 if t + 1 >= len(s):
-                    # session ended: advance lane
+                    # Session ended: advance this lane. If the pool
+                    # is exhausted, terminate iteration rather than
+                    # pad this row with zeros — a padded lane would
+                    # become a positive target for its own row and
+                    # an in-batch negative for every other row,
+                    # violating the sampled-softmax contract.
                     if cursor >= len(self.order):
-                        # no replacement session: retire this lane
-                        active[b] = False
-                        continue
+                        return
                     lanes[b] = self.order[cursor]
                     cursor += 1
                     offsets[b] = 0
@@ -226,22 +224,19 @@ class SessionParallelBatcher:
                 x[b] = s[t]
                 y[b] = s[t + 1]
                 offsets[b] += 1
-                active_mask[b] = True
-            if not active_mask.any():
-                return
-            yield x, y, reset_mask, active_mask
+            yield x, y, reset_mask
 ```
 
 In the training loop, `reset_mask[b] = True` means the hidden
 state for batch row `b` must be zeroed **before** the next GRU
 step. If you skip this, the hidden state from session A leaks
 into session B and the model learns a corrupted long-range prior.
-`active_mask[b] = False` means lane `b` is exhausted (no more
-sessions to draw from); that row's `(x, y)` is pad and must be
-excluded from both the loss and the in-batch negative pool —
-otherwise pad becomes a positive target for the retired lane and
-a negative for every active one, violating the sampled-softmax
-contract.
+Pool exhaustion is handled at the source: the batcher issues a
+`return` rather than retiring the lane and continuing to yield
+`(x[b], y[b]) == (0, 0)`. Keeping the "no pad in the batch"
+invariant inside the batcher means the training loop never has
+to filter — a downstream filter is a correctness trap because
+the symptom (pad used as positive + in-batch negative) is silent.
 
 ### 2.5 Loss: TOP1-max vs BPR-max
 
@@ -304,51 +299,42 @@ def train(model, batcher, optimizer, device,
     model.to(device).train()
     for epoch in range(n_epochs):
         h = torch.zeros(1, batcher.B, model.gru.hidden_size, device=device)
-        for x, y, reset, active in batcher:
+        for x, y, reset in batcher:
             if reset.any():
                 h = h.clone()
                 h[:, reset, :] = 0.0
-            # Drop exhausted lanes: they carry pad `(x, y) = 0` which,
-            # if left in, becomes a positive for the retired lane and
-            # a negative for every active lane — both invalid.
-            act = torch.from_numpy(active).to(device)             # [B] bool
-            xi = torch.from_numpy(x).unsqueeze(1).to(device)[act] # [B', 1]
-            yi = torch.from_numpy(y).to(device)[act]              # [B']
-            if xi.size(0) < 2:
-                continue  # need ≥ 2 active lanes for in-batch negatives
-            # Post-filter invariants: no pad reaches the loss or the
-            # in-batch candidate pool. Catches the case where the
-            # batcher's active_mask is accidentally dropped on the way
-            # in — the symptom (pad-as-positive) is otherwise silent.
+            xi = torch.from_numpy(x).unsqueeze(1).to(device)      # [B, 1]
+            yi = torch.from_numpy(y).to(device)                   # [B]
+            # Batcher invariant: every yielded row is a real
+            # (item, next-item) pair. Pad can't leak into the
+            # positive target or the in-batch candidate pool because
+            # the batcher `return`s at pool exhaustion instead of
+            # padding retired lanes.
             assert (xi != 0).all() and (yi != 0).all(), \
-                "exhausted lanes leaked into loss / candidate pool"
-            h_act = h[:, act, :]
-            # In-batch negatives: positives from the other active lanes
-            # at the same step. SessionRNN.forward supports shared [K]
-            # candidates — pass `yi` directly (shape [B']) and the model
+                "pad in batch — batcher should terminate on exhaustion"
+            # In-batch negatives: positives from the other lanes at the
+            # same step. SessionRNN.forward supports shared [K]
+            # candidates — pass `yi` directly (shape [B]) and the model
             # scores every row against every column via the `bth,kh`
             # einsum branch. Column `b` is lane b's positive.
-            logits, h_new = model(xi, h0=h_act.detach(),
-                                    candidates=yi)               # [B',1,B']
-            logits = logits.squeeze(1)                             # [B', B']
+            logits, h = model(xi, h0=h.detach(), candidates=yi)   # [B,1,B]
+            logits = logits.squeeze(1)                             # [B, B]
             # Reorder columns so column 0 is the positive for every row.
-            # torch.roll by -b aligns the diagonal entry to column 0.
-            Bp = xi.size(0)
-            idx = (torch.arange(Bp, device=device).unsqueeze(1)
-                   + torch.arange(Bp, device=device).unsqueeze(0)) % Bp
-            scores = torch.gather(logits, 1, idx)                 # [B', B']
+            # torch.gather with a rolled index aligns the diagonal
+            # entry to column 0 for all rows in a single op.
+            B = xi.size(0)
+            idx = (torch.arange(B, device=device).unsqueeze(1)
+                   + torch.arange(B, device=device).unsqueeze(0)) % B
+            scores = torch.gather(logits, 1, idx)                 # [B, B]
             loss = loss_fn(scores, pos_idx=0)
             optimizer.zero_grad(); loss.backward(); optimizer.step()
-            # Scatter the updated hidden state back into the full-B tensor.
-            h = h.clone()
-            h[:, act, :] = h_new.detach()
 ```
 
 The `torch.gather` above is the concrete form of the positive-column
 reordering the paper sketches. A unit test should check:
 `loss(scores_with_pos_at_col_0) == loss(permuted_scores)` after
-reordering, and that the exhausted-lane branch leaves the final
-mini-batch empty rather than zero-padded.
+reordering, and that the batcher raises `StopIteration` on pool
+exhaustion instead of yielding a batch that contains any `0` ids.
 
 ### 2.7 Three choices worth defending
 
@@ -403,14 +389,14 @@ A reviewer / CI step walks the deliverable with this sequence.
    count of dropped test rows.
 7. **No pad in candidates.** Assert that item id 0 never appears
    in the candidate set at either train or eval time.
-8. **Exhausted-lane exclusion.** Construct a tiny fixture with
-   `B = 2` and `len(sessions) = 2` so one lane retires first.
-   Step the batcher until exactly one `active_mask[b]` is `False`;
-   assert that the training step's filtered `xi` / `yi` tensors
-   have row dimension `1` and contain no pad id. A learner who
-   skips the `active_mask` filter puts a `(0, 0)` pair into the
-   in-batch candidate pool — silently correct loss number, wrong
-   gradient.
+8. **Batcher terminates on pool exhaustion.** Construct a tiny
+   fixture with `B = 2` and `len(sessions) = 2`. Drain the
+   generator and assert that the last yielded batch contains
+   **no** `0` ids in either `x` or `y`; the generator must raise
+   `StopIteration` rather than emit a batch whose retired lane
+   carries `(0, 0)`. A learner who patches around exhaustion by
+   padding the retired lane puts a `(0, 0)` pair into the in-batch
+   candidate pool — silently correct loss number, wrong gradient.
 9. **Determinism.** Seed everything; two forward passes on the
    same batch produce bit-identical outputs. Use
    `torch.use_deterministic_algorithms(True)`.

@@ -105,21 +105,23 @@ def apply_mask(seq: torch.Tensor, p: float, mask_id: int):
     not_pad = seq != PAD_ID
     rand = torch.rand_like(seq, dtype=torch.float)
     mask = (rand < p) & not_pad
-    # Empty-mask fallback: with p=0.15 and short 5-core histories a
-    # whole batch can draw zero positions, which leaves `labels` all
-    # -100 and makes mean-reduced CrossEntropyLoss return NaN instead
-    # of 0. Force at least one non-pad position per row to be masked.
-    needs_fallback = (~mask.any(dim=1)) & not_pad.any(dim=1)   # [B]
+    # Empty-mask fallback — compute BEFORE building `labels`, because
+    # an all-False mask row would produce `labels[row] == -100`
+    # everywhere and mean-reduced `CrossEntropyLoss(ignore_index=-100)`
+    # returns NaN (0/0), not zero. With p=0.15 and short 5-core
+    # histories a whole batch can easily draw zero masked positions.
+    # Guarantee: ≥1 masked position per row that has ≥1 non-pad token.
+    needs_fallback = (~mask.any(dim=1)) & not_pad.any(dim=1)       # [B]
     if needs_fallback.any():
-        # Pick the highest-scoring non-pad position so the choice is
-        # deterministic given `rand` (no new RNG draws).
-        scored = rand.masked_fill(~not_pad, float("-inf"))
-        pick = scored.argmax(dim=1)                             # [B]
-        fallback = torch.zeros_like(mask)
-        fallback[torch.arange(mask.size(0), device=mask.device), pick] = True
-        mask = mask | (fallback & needs_fallback.unsqueeze(1))
+        # Pick each row's highest-ranked non-pad position. Reusing
+        # `rand` keeps the choice deterministic w.r.t. the RNG state
+        # — no extra draws, so unit tests stay reproducible.
+        pick = (rand.masked_fill(~not_pad, float("-inf"))
+                    .argmax(dim=1, keepdim=True))                  # [B, 1]
+        forced = torch.zeros_like(mask).scatter_(1, pick, True)
+        mask = torch.where(needs_fallback.unsqueeze(1), mask | forced, mask)
     masked_seq = seq.masked_fill(mask, mask_id)
-    labels = seq.masked_fill(~mask, -100)  # CE ignore_index
+    labels = seq.masked_fill(~mask, -100)                          # CE ignore_index
     return masked_seq, labels, mask
 ```
 
