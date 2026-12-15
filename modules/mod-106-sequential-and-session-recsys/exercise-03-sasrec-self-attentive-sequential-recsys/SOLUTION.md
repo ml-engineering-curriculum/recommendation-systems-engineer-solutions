@@ -33,10 +33,10 @@ A reference-quality submission produces:
    at each position; the positive at position `t` is `s_{t+1}`
    and the negative is uniformly sampled per user per step.
 4. Reported **HR@10** and **NDCG@10** under the leave-one-out
-   + **100-negative evaluation protocol** (the item is ranked
-   against 100 items sampled by popularity from items the user
-   has not interacted with). State which sampling protocol is
-   used — it materially affects the numbers.
+   split with the **100-negative evaluation protocol** (the item
+   is ranked against 100 items sampled by popularity from items
+   the user has not interacted with). State which sampling
+   protocol is used — it materially affects the numbers.
 5. A 200–350-word discussion of the causal mask (why not
    bidirectional — covered in [exercise-04 — BERT4Rec](../exercise-04-bert4rec-bidirectional-mlm-pretraining/SOLUTION.md))
    and why the positional embedding is learned rather than
