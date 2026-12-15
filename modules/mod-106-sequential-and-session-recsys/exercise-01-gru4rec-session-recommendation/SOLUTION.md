@@ -316,6 +316,12 @@ def train(model, batcher, optimizer, device,
             yi = torch.from_numpy(y).to(device)[act]              # [B']
             if xi.size(0) < 2:
                 continue  # need ≥ 2 active lanes for in-batch negatives
+            # Post-filter invariants: no pad reaches the loss or the
+            # in-batch candidate pool. Catches the case where the
+            # batcher's active_mask is accidentally dropped on the way
+            # in — the symptom (pad-as-positive) is otherwise silent.
+            assert (xi != 0).all() and (yi != 0).all(), \
+                "exhausted lanes leaked into loss / candidate pool"
             h_act = h[:, act, :]
             # In-batch negatives: positives from the other active lanes
             # at the same step. SessionRNN.forward supports shared [K]
@@ -397,7 +403,15 @@ A reviewer / CI step walks the deliverable with this sequence.
    count of dropped test rows.
 7. **No pad in candidates.** Assert that item id 0 never appears
    in the candidate set at either train or eval time.
-8. **Determinism.** Seed everything; two forward passes on the
+8. **Exhausted-lane exclusion.** Construct a tiny fixture with
+   `B = 2` and `len(sessions) = 2` so one lane retires first.
+   Step the batcher until exactly one `active_mask[b]` is `False`;
+   assert that the training step's filtered `xi` / `yi` tensors
+   have row dimension `1` and contain no pad id. A learner who
+   skips the `active_mask` filter puts a `(0, 0)` pair into the
+   in-batch candidate pool — silently correct loss number, wrong
+   gradient.
+9. **Determinism.** Seed everything; two forward passes on the
    same batch produce bit-identical outputs. Use
    `torch.use_deterministic_algorithms(True)`.
 

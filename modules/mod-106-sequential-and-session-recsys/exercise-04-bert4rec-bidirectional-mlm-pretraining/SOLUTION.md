@@ -232,6 +232,14 @@ def train(model, loader, optimizer, device, p_mask=0.15,
                 masked, labels, _ = force_last_mask(seq, model.mask_id)
             else:
                 masked, labels, _ = apply_mask(seq, p_mask, model.mask_id)
+            # Empty-mask guard: `apply_mask` enforces ≥1 masked position
+            # per non-pad row, but a batch where every row is all-pad
+            # (or a `force_last_mask` edge case) still yields labels
+            # that are entirely `-100`. Mean-reduced CrossEntropyLoss
+            # with `ignore_index=-100` divides by zero → NaN. Skip the
+            # step rather than poisoning the optimizer state.
+            if not (labels != -100).any():
+                continue
             h = model(masked)                                 # [B, T, D]
             logits = model.mlm_logits(h)                      # [B, T, V]
             labels_shifted = labels - 1                        # items were 1..V
@@ -309,9 +317,17 @@ A reviewer / CI step walks the deliverable with this sequence.
    and `model.item_emb.weight[0]` is the pad row (all zeros if
    `padding_idx=0` and never updated). Assert that no real item
    id equals the mask id.
-4. **Loss over masked positions only.** Unit test: a batch where
-   all positions are unmasked produces zero loss (every label
-   is `-100`).
+4. **Loss over masked positions only.** Two linked properties:
+   (a) `apply_mask` guarantees ≥ 1 masked position per non-pad
+   row, so random-sampled `p=0.15` on short 5-core histories
+   never emits an all-`-100` label tensor; unit-test by calling
+   `apply_mask` on a length-2 sequence 1000 times and asserting
+   `mask.any(dim=1).all()`. (b) The training loop's empty-batch
+   guard skips the optimizer step when every label is `-100`,
+   because mean-reduced `CrossEntropyLoss(ignore_index=-100)`
+   returns NaN (not zero) on an all-ignored batch — unit-test
+   by feeding `labels = torch.full(..., -100)` and asserting the
+   step is a no-op on model parameters.
 5. **Inference path appends `[mask]`.** Unit test: calling the
    inference function on a sequence of length `L < T` produces a
    `T`-element input where the last real token is `[mask]` and
