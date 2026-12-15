@@ -242,15 +242,21 @@ State it. The paper's protocol:
 import torch
 
 @torch.no_grad()
-def evaluate(model, users, train_seq, test_item, n_items,
+def evaluate(model, users, train_seq, val_item, test_item, n_items,
               n_neg=100, pop_weights=None, device="cuda"):
     model.eval()
     hr = 0.0; ndcg = 0.0; n = 0
     for u in users:
-        seq = pad_left(train_seq[u], model.max_len).unsqueeze(0).to(device)
+        # Under the leave-one-out split, `train_seq[u]` contains only the
+        # first n-2 items, `val_item[u]` is s_{n-1}, `test_item[u]` is s_n.
+        # Test evaluation must condition on `s_1..s_{n-1}` — i.e. append
+        # the validation interaction — otherwise we predict s_n from a
+        # history missing its immediately preceding event.
+        hist = list(train_seq[u]) + [val_item[u]]
+        seq = pad_left(hist, model.max_len).unsqueeze(0).to(device)
         h = model.forward_seq(seq)[:, -1, :]                 # [1, D]
         pos = torch.tensor([test_item[u]], device=device)
-        full_hist = set(train_seq[u]) | {test_item[u]}        # exclude from negs
+        full_hist = set(train_seq[u]) | {val_item[u], test_item[u]}  # exclude from negs
         negs = sample_negatives(n_neg, n_items, exclude=full_hist,
                                  pop_weights=pop_weights)
         cand = torch.cat([pos, negs]).unsqueeze(0).to(device) # [1, 101]

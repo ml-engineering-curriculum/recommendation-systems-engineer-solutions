@@ -193,24 +193,29 @@ class SessionParallelBatcher:
     def __iter__(self):
         lanes = [None] * self.B
         offsets = [0] * self.B
+        active = [False] * self.B
         cursor = 0
         # seed lanes
         for b in range(self.B):
             lanes[b] = self.order[cursor]
             cursor += 1
+            active[b] = True
 
         while True:
             x = np.zeros(self.B, dtype=np.int64)
             y = np.zeros(self.B, dtype=np.int64)
             reset_mask = np.zeros(self.B, dtype=bool)
-            done_lanes = 0
+            active_mask = np.zeros(self.B, dtype=bool)
             for b in range(self.B):
+                if not active[b]:
+                    continue
                 s = self.sessions[lanes[b]]
                 t = offsets[b]
                 if t + 1 >= len(s):
                     # session ended: advance lane
                     if cursor >= len(self.order):
-                        done_lanes += 1
+                        # no replacement session: retire this lane
+                        active[b] = False
                         continue
                     lanes[b] = self.order[cursor]
                     cursor += 1
@@ -221,15 +226,22 @@ class SessionParallelBatcher:
                 x[b] = s[t]
                 y[b] = s[t + 1]
                 offsets[b] += 1
-            if done_lanes == self.B:
+                active_mask[b] = True
+            if not active_mask.any():
                 return
-            yield x, y, reset_mask
+            yield x, y, reset_mask, active_mask
 ```
 
 In the training loop, `reset_mask[b] = True` means the hidden
 state for batch row `b` must be zeroed **before** the next GRU
 step. If you skip this, the hidden state from session A leaks
 into session B and the model learns a corrupted long-range prior.
+`active_mask[b] = False` means lane `b` is exhausted (no more
+sessions to draw from); that row's `(x, y)` is pad and must be
+excluded from both the loss and the in-batch negative pool —
+otherwise pad becomes a positive target for the retired lane and
+a negative for every active one, violating the sampled-softmax
+contract.
 
 ### 2.5 Loss: TOP1-max vs BPR-max
 
@@ -292,34 +304,45 @@ def train(model, batcher, optimizer, device,
     model.to(device).train()
     for epoch in range(n_epochs):
         h = torch.zeros(1, batcher.B, model.gru.hidden_size, device=device)
-        for x, y, reset in batcher:
+        for x, y, reset, active in batcher:
             if reset.any():
                 h = h.clone()
                 h[:, reset, :] = 0.0
-            xi = torch.from_numpy(x).unsqueeze(1).to(device)     # [B, 1]
-            yi = torch.from_numpy(y).to(device)                  # [B]
-            # In-batch negatives: positives from the other lanes at the same step
-            cand = yi.unsqueeze(0).expand(xi.size(0), -1)         # [B, K=B]
-            logits, h = model(xi, h0=h.detach(), candidates=cand) # [B,1,B]
-            logits = logits.squeeze(1)
-            # pos is on the diagonal of cand → column index = row index
-            pos_idx = torch.arange(xi.size(0), device=device)
-            # re-order so pos is column 0 (keeps loss code generic)
-            idx = torch.arange(xi.size(0), device=device)
-            logits = torch.stack(
-                [logits[b, pos_idx[b]:pos_idx[b] + 1].squeeze()] +  # placeholder
-                [], dim=0)  # see note below
-            # In practice: construct `scores` so that column 0 = positive
-            # and the remaining B-1 columns are the in-batch negatives.
-            loss = loss_fn(logits, pos_idx=0)
+            # Drop exhausted lanes: they carry pad `(x, y) = 0` which,
+            # if left in, becomes a positive for the retired lane and
+            # a negative for every active lane — both invalid.
+            act = torch.from_numpy(active).to(device)             # [B] bool
+            xi = torch.from_numpy(x).unsqueeze(1).to(device)[act] # [B', 1]
+            yi = torch.from_numpy(y).to(device)[act]              # [B']
+            if xi.size(0) < 2:
+                continue  # need ≥ 2 active lanes for in-batch negatives
+            h_act = h[:, act, :]
+            # In-batch negatives: positives from the other active lanes
+            # at the same step. SessionRNN.forward supports shared [K]
+            # candidates — pass `yi` directly (shape [B']) and the model
+            # scores every row against every column via the `bth,kh`
+            # einsum branch. Column `b` is lane b's positive.
+            logits, h_new = model(xi, h0=h_act.detach(),
+                                    candidates=yi)               # [B',1,B']
+            logits = logits.squeeze(1)                             # [B', B']
+            # Reorder columns so column 0 is the positive for every row.
+            # torch.roll by -b aligns the diagonal entry to column 0.
+            Bp = xi.size(0)
+            idx = (torch.arange(Bp, device=device).unsqueeze(1)
+                   + torch.arange(Bp, device=device).unsqueeze(0)) % Bp
+            scores = torch.gather(logits, 1, idx)                 # [B', B']
+            loss = loss_fn(scores, pos_idx=0)
             optimizer.zero_grad(); loss.backward(); optimizer.step()
+            # Scatter the updated hidden state back into the full-B tensor.
+            h = h.clone()
+            h[:, act, :] = h_new.detach()
 ```
 
-The snippet above is a sketch; real implementations roll the
-positive-column reordering into a single `torch.gather` /
-`torch.roll`. The commit should ship a unit test that checks:
+The `torch.gather` above is the concrete form of the positive-column
+reordering the paper sketches. A unit test should check:
 `loss(scores_with_pos_at_col_0) == loss(permuted_scores)` after
-reordering.
+reordering, and that the exhausted-lane branch leaves the final
+mini-batch empty rather than zero-padded.
 
 ### 2.7 Three choices worth defending
 

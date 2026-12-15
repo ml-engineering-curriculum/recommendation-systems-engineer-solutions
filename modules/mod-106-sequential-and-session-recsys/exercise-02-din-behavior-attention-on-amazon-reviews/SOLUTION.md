@@ -59,7 +59,7 @@ Amazon Reviews raw JSONL (user, item, category, timestamp, rating)
 │   leave-one-out: last item is positive candidate             │
 │   sample 1 random negative (not in user's history)           │
 │   history = up to T=100 most recent prior items              │
-│   time-based cut: last 10% of users as test                  │
+│   time-based cut: examples with ts ≥ 90th-pct ts as test     │
 └────────────────────────────┬─────────────────────────────────┘
                              ▼
 ┌──────────────────────────────────────────────────────────────┐
@@ -109,6 +109,16 @@ Reference rules:
   paper truncates to the last 100 items. Shorter windows (T=20)
   reduce memory at the cost of coverage; the attention is what
   makes a larger T affordable.
+- **Time-based split by timestamp, not by user id.** Compute a
+  global timestamp threshold `t*` (e.g., the 90th percentile of
+  review timestamps across all examples) and route every example
+  with `ts ≥ t*` to test, the rest to train. Do **not** take
+  "the last 10 % of users" — dense-reindexed user ids need not
+  be ordered by the timestamp of their last review, so a
+  user-position split silently lets test examples be older than
+  train examples. The invariant that validation step 4 asserts —
+  every test timestamp strictly greater than the latest training
+  timestamp — only holds when the split is on timestamp itself.
 
 ### 2.3 Local activation unit
 
