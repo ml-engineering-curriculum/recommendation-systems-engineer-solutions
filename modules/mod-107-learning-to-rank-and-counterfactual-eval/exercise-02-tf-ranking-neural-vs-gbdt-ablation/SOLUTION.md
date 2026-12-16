@@ -125,14 +125,16 @@ def listwise_dataset_from_mslr(X, y, group, list_size=200,
                                truncate_by_relevance=True):
     """Pack rows into fixed-size lists per query, padding with sentinel.
 
-    For queries longer than list_size, truncate. Pass
+    For queries longer than ``list_size``, truncate. Pass
     ``truncate_by_relevance=True`` for training (keep the highest-labelled
-    docs — safest training signal) and ``False`` for validation/test, which
-    uses a label-independent truncation so NDCG is computed against the same
-    pool of competitors the GBDT baseline sees. Using label-sorted truncation
-    on validation drops low-relevance competitors using ground-truth labels
-    and inflates the neural model's reported NDCG. For shorter queries, pad
-    with zero features and a 0 mask so the loss ignores them.
+    docs — safest training signal). For validation/test the caller must
+    pass ``list_size >= max(group)`` **and** ``truncate_by_relevance=False``,
+    so no query is dropped and NDCG is computed against the same pool of
+    competitors the GBDT baseline sees. Label-sorted truncation on
+    validation leaks ground-truth labels into the eval pool and inflates
+    the neural model's reported NDCG (and misdirects early stopping, which
+    tracks this metric). For shorter queries, pad with zero features and a
+    0 mask so the loss ignores them.
     """
     import numpy as np
     xs, ys, masks = [], [], []
@@ -167,20 +169,26 @@ import tensorflow_ranking as tfr
 from tfr_model import make_tfr_model, listwise_dataset_from_mslr
 
 X_tr, y_tr, m_tr = listwise_dataset_from_mslr(X_train, y_train, g_train)
-# Validation must not truncate by relevance — doing so leaks labels and makes
-# the neural NDCG incomparable with the GBDT baseline (which sees full queries).
+# Validation: size the list to the longest validation query so no query is
+# truncated. The GBDT baseline scores every validation document, so the neural
+# ranker must do the same for the comparison — and for early stopping to track
+# the same metric the final ablation reports. The `truncate_by_relevance=False`
+# arg is kept as a safety net in case a user shrinks `eval_list_size`.
+eval_list_size = int(max(g_vali))
 X_va, y_va, m_va = listwise_dataset_from_mslr(X_vali, y_vali, g_vali,
+                                              list_size=eval_list_size,
                                               truncate_by_relevance=False)
 
-Q, L, F = X_tr.shape
+_, _, F = X_tr.shape
 scorer = make_tfr_model(F)
 
-def score_list(x):  # x: [B, L, F]
+def score_list(x):  # x: [B, L, F] — L is dynamic so train (L=list_size) and
+                    # validation (L=eval_list_size) can share the same model.
     flat = tf.reshape(x, [-1, F])
     s = scorer(flat)
-    return tf.reshape(s, [tf.shape(x)[0], L])
+    return tf.reshape(s, [tf.shape(x)[0], tf.shape(x)[1]])
 
-inputs = tf.keras.Input(shape=(L, F))
+inputs = tf.keras.Input(shape=(None, F))
 model = tf.keras.Model(inputs=inputs, outputs=score_list(inputs))
 
 loss = tfr.keras.losses.SoftmaxLoss(name="listwise_softmax")

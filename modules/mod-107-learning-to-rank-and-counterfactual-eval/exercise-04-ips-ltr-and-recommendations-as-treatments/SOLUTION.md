@@ -108,11 +108,18 @@ def ips_lambdarank_grad(scores, clicks, positions, propensities,
             sigmoid = 1.0 / (1.0 + np.exp(s_ij))  # = P(j > i)
             delta_ndcg = abs(discount[i] - discount[j])  # |gain_i - gain_j|·|discount swap|; with binary gains, factor simplifies
             # Dual-propensity IPS (Hu et al. 2019, "Unbiased LambdaMART"):
-            # reweighting only the clicked side leaves a residual bias when the
-            # non-clicked doc's "unclicked" status is itself driven by its own
-            # examination propensity. Weighting the pair by 1/(p_i · p_j)
-            # corrects for the joint probability that i is observed-and-clicked
-            # while j is observed-and-not-clicked.
+            # weight each (clicked, unclicked) pair by 1/(p_i · p_j), not by
+            # 1/p_i alone. Only-clicked weighting is biased because the
+            # "unclicked" status of j is itself gated by its own examination
+            # propensity p_j — for two equally relevant docs at p=1 and p=0.5,
+            # the p=0.5 doc is unclicked half the time *purely because it was
+            # not examined*, which a 1/p_i-only objective reads as evidence
+            # that i is preferred. Weighting both sides cancels the p_j factor
+            # in the joint click-pattern probability. An exactly unbiased
+            # IPS-pairwise estimator under the examination model is
+            # intractable (the "unclick" event conflates not-examined and
+            # not-relevant); see SNIPS/DR in exercise-05 for lower-variance
+            # and partially bias-corrected variants.
             weight = inv_p[i] * inv_p[j]
             lam = weight * sigmoid * delta_ndcg
             lambdas[i] += lam
