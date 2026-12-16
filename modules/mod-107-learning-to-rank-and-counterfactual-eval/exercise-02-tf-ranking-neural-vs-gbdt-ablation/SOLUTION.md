@@ -122,19 +122,20 @@ def make_tfr_model(feature_dim: int, hidden=(256, 128, 64), dropout=0.1):
 
 
 def listwise_dataset_from_mslr(X, y, group, list_size=200,
-                               truncate_by_relevance=True):
+                               truncate_by_relevance=False):
     """Pack rows into fixed-size lists per query, padding with sentinel.
 
-    For queries longer than ``list_size``, truncate. Pass
-    ``truncate_by_relevance=True`` for training (keep the highest-labelled
-    docs — safest training signal). For validation/test the caller must
-    pass ``list_size >= max(group)`` **and** ``truncate_by_relevance=False``,
-    so no query is dropped and NDCG is computed against the same pool of
-    competitors the GBDT baseline sees. Label-sorted truncation on
-    validation leaks ground-truth labels into the eval pool and inflates
-    the neural model's reported NDCG (and misdirects early stopping, which
-    tracks this metric). For shorter queries, pad with zero features and a
-    0 mask so the loss ignores them.
+    For queries longer than ``list_size``, truncate. The default
+    ``truncate_by_relevance=False`` uses a label-independent truncation (keep
+    the first ``list_size`` docs in served order) so this helper is **safe to
+    reuse on validation and test** — label-sorted truncation on eval leaks
+    ground-truth into the pool of competitors, inflates the neural model's
+    reported NDCG, and misdirects early stopping (which tracks that same
+    metric). Only set ``truncate_by_relevance=True`` on the **training**
+    split, where labels are legitimately in-scope for building the training
+    signal. Even on train, the recommended way to avoid any truncation is to
+    size ``list_size >= max(group)``. For shorter queries, pad with zero
+    features and a 0 mask so the loss ignores them.
     """
     import numpy as np
     xs, ys, masks = [], [], []
@@ -168,16 +169,21 @@ import tensorflow as tf
 import tensorflow_ranking as tfr
 from tfr_model import make_tfr_model, listwise_dataset_from_mslr
 
-X_tr, y_tr, m_tr = listwise_dataset_from_mslr(X_train, y_train, g_train)
+# Training can opt into label-sorted truncation for queries longer than
+# `list_size`: labels are in-scope for building the training signal, and
+# keeping high-rel docs concentrates learning on positives.
+X_tr, y_tr, m_tr = listwise_dataset_from_mslr(X_train, y_train, g_train,
+                                              truncate_by_relevance=True)
 # Validation: size the list to the longest validation query so no query is
-# truncated. The GBDT baseline scores every validation document, so the neural
-# ranker must do the same for the comparison — and for early stopping to track
-# the same metric the final ablation reports. The `truncate_by_relevance=False`
-# arg is kept as a safety net in case a user shrinks `eval_list_size`.
+# truncated at all. The GBDT baseline scores every validation document, so the
+# neural ranker must do the same for the comparison — and for early stopping
+# to track the same metric the final ablation reports. We also leave
+# `truncate_by_relevance` at its default (False) as a safety net: if a user
+# shrinks `eval_list_size`, the fallback is served-order truncation rather
+# than label-leaking relevance-sorted truncation.
 eval_list_size = int(max(g_vali))
 X_va, y_va, m_va = listwise_dataset_from_mslr(X_vali, y_vali, g_vali,
-                                              list_size=eval_list_size,
-                                              truncate_by_relevance=False)
+                                              list_size=eval_list_size)
 
 _, _, F = X_tr.shape
 scorer = make_tfr_model(F)

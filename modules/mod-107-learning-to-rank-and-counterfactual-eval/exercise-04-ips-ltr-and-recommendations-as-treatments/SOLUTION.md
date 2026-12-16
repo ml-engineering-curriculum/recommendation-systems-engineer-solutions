@@ -91,36 +91,41 @@ def ips_lambdarank_grad(scores, clicks, positions, propensities,
     Returns an array of per-doc pseudo-gradients (λ_i).
     """
     n = len(scores)
-    # Inverse propensity for each served position (length n).
-    inv_p = 1.0 / np.clip(propensities[positions - 1], eps, 1.0)
-    # Pair every clicked doc i with every non-clicked doc j; direction: i preferred over j
-    I = np.where(clicks == 1)[0]
-    J = np.where(clicks == 0)[0]
+    # Per-document inverse propensity at the served position. Every doc gets
+    # one — both sides of each (clicked, unclicked) pair below are weighted by
+    # this vector, never the clicked side alone.
+    inv_p_served = 1.0 / np.clip(propensities[positions - 1], eps, 1.0)
+    I = np.where(clicks == 1)[0]  # clicked docs
+    J = np.where(clicks == 0)[0]  # unclicked docs
     lambdas = np.zeros(n)
     # LambdaRank |ΔNDCG| needs the NDCG swap gain in the predicted ranking.
     order_pred = np.argsort(-scores)
     rank_pred = np.empty(n, dtype=int)
     rank_pred[order_pred] = np.arange(1, n + 1)
     discount = 1.0 / np.log2(rank_pred + 1)
+    # Why we weight BOTH sides of each pair (and the caveat).
+    #
+    # Weighting only the clicked side (1/p_i) is biased for the (clicked,
+    # unclicked) preference: the "unclicked" status of j is itself gated by
+    # j's examination propensity p_j. For two equally relevant docs at p=1
+    # and p=0.5, the p=0.5 doc is unclicked half the time *purely because it
+    # was not examined*, and a 1/p_i-only objective reads that as evidence
+    # that i is preferred. Weighting the pair by 1/(p_i · p_j) rescales the
+    # unclicked-side imbalance toward neutrality, but does **not** eliminate
+    # it: an exactly unbiased IPS estimator for pairwise preference under the
+    # examination hypothesis is intractable, because the "unclick" event
+    # conflates not-examined and examined-but-not-relevant. Dual-propensity
+    # is a widely-used practical mitigation (see Hu et al. 2019 "Unbiased
+    # LambdaMART" and Agarwal et al. 2019's counterfactual LTR framework);
+    # SNIPS self-normalisation (exercise-05) and doubly-robust estimators
+    # recover the remaining bias with lower variance. Document the choice in
+    # the writeup — do not claim exact unbiasedness.
     for i in I:
         for j in J:
             s_ij = scores[i] - scores[j]
             sigmoid = 1.0 / (1.0 + np.exp(s_ij))  # = P(j > i)
             delta_ndcg = abs(discount[i] - discount[j])  # |gain_i - gain_j|·|discount swap|; with binary gains, factor simplifies
-            # Dual-propensity IPS (Hu et al. 2019, "Unbiased LambdaMART"):
-            # weight each (clicked, unclicked) pair by 1/(p_i · p_j), not by
-            # 1/p_i alone. Only-clicked weighting is biased because the
-            # "unclicked" status of j is itself gated by its own examination
-            # propensity p_j — for two equally relevant docs at p=1 and p=0.5,
-            # the p=0.5 doc is unclicked half the time *purely because it was
-            # not examined*, which a 1/p_i-only objective reads as evidence
-            # that i is preferred. Weighting both sides cancels the p_j factor
-            # in the joint click-pattern probability. An exactly unbiased
-            # IPS-pairwise estimator under the examination model is
-            # intractable (the "unclick" event conflates not-examined and
-            # not-relevant); see SNIPS/DR in exercise-05 for lower-variance
-            # and partially bias-corrected variants.
-            weight = inv_p[i] * inv_p[j]
+            weight = inv_p_served[i] * inv_p_served[j]  # BOTH sides, never just clicked
             lam = weight * sigmoid * delta_ndcg
             lambdas[i] += lam
             lambdas[j] -= lam
@@ -140,7 +145,10 @@ Three properties the review will check:
   with two equally relevant docs at positions with `p=1` and
   `p=0.5`, only-clicked IPS produces a spurious preference for the
   top position. Weight the pair by `1/(p_i · p_j)` (equivalently:
-  weight both sides of the pair).
+  weight both sides of the pair). This dual-propensity weighting
+  is a mitigation, not an exact correction — the writeup must say
+  so and point to SNIPS/DR (exercise-05) for the lower-bias
+  alternative.
 - **No weight explosion at low propensity.** `p_k` for `k = 10`
   can be ~0.1–0.2; a bug in exercise-03 can push it to ~0.01,
   making `1/p_k ≈ 100` and swamping the batch. Clip at a stated
@@ -269,32 +277,41 @@ truth.
    propensity model is too sharp at the tails and the IPS estimator
    is being effectively replaced by a thresholded one — switch to
    SNIPS or widen the clip floor.
-4. **Propensity-weighted empirical loss at eval.** Compute the IPS
+4. **Both sides of each pair carry inverse-propensity weight.**
+   Unit-test `ips_lambdarank_grad` with two equally-labelled docs
+   served at propensities `p=1` and `p=0.5`, synthesising clicks
+   under the examination model. The clicked-only weighting
+   (`weight = inv_p_served[i]`) returns a lambda asymmetry that
+   favours the top position; the dual-propensity weighting
+   (`weight = inv_p_served[i] * inv_p_served[j]`) returns a
+   materially smaller asymmetry. A regression to clicked-only
+   shows up here even when NDCG differences look like noise.
+5. **Propensity-weighted empirical loss at eval.** Compute the IPS
    estimator of the test-set loss (not just the metric). If it
    diverges from the plain test-set loss, the biased data's loss
    is not a good approximation of the true loss — which is
    precisely the condition under which IPS helps.
-5. **Sensitivity analysis.** Perturb the propensity vector by ±10 %
+6. **Sensitivity analysis.** Perturb the propensity vector by ±10 %
    and retrain; report how the NDCG shifts. A reliable IPS result
    is one that moves within a small band. A result that flips
    under 10 % propensity perturbation is not robust and cannot be
    claimed as "unbiased."
-6. **For MF**: the MNAR-free test slice is used, and it is kept
+7. **For MF**: the MNAR-free test slice is used, and it is kept
    separate from the biased training observations. A classic bug
    is to evaluate on a random 10 % of the observed entries, which
    is still MNAR.
-7. **For MF**: the propensity model is trained on a disjoint set
+8. **For MF**: the propensity model is trained on a disjoint set
    from the outcome labels (observation indicator vs rating).
    Using the same data for both introduces bias in the propensity
    estimate that then enters the reweighted loss.
-8. **No propensity leakage.** The propensity model does not see
+9. **No propensity leakage.** The propensity model does not see
    the outcome (click, rating); it predicts *whether the entry is
    observed*, from features that exist pre-interaction.
-9. **Result statement includes the "if propensities are correct"
-   caveat.** The headline cannot be "IPS beats naïve by 0.0X" — it
-   must be "IPS beats naïve by 0.0X **given propensities were
-   estimated on a randomised intervention (exercise-03)** with CI
-   width ≤ Y."
+10. **Result statement includes the "if propensities are correct"
+    caveat.** The headline cannot be "IPS beats naïve by 0.0X" — it
+    must be "IPS beats naïve by 0.0X **given propensities were
+    estimated on a randomised intervention (exercise-03)** with CI
+    width ≤ Y."
 
 ## 4. Rubric / review checklist
 
@@ -318,10 +335,16 @@ A reference-quality submission scores **≥ 14/18** with no zero rows.
   formulation that multiplies a `(clicked, unclicked)` pair's
   gradient by `1 / p_i` (clicked) and leaves `j` (unclicked) at
   weight 1 is not unbiased for the pairwise preference: whether
-  `j` is unclicked is itself gated by `p_j`. Use the
-  dual-propensity weight `1 / (p_i · p_j)` (Hu et al. 2019,
-  "Unbiased LambdaMART"), equivalently applying the inverse
-  propensity to both sides of the pair.
+  `j` is unclicked is itself gated by `p_j`, so a doc at a
+  low-propensity served position counts as "unclicked" partly
+  because it was not examined. Use the dual-propensity weight
+  `1 / (p_i · p_j)` (Hu et al. 2019, "Unbiased LambdaMART";
+  Agarwal et al. 2019 counterfactual-LTR framework) — applying
+  the inverse propensity to **both** sides of the pair. This is a
+  practical mitigation rather than an exact correction; the
+  `(clicked, unclicked)` event still conflates not-examined with
+  examined-but-not-relevant, so follow it with SNIPS or DR
+  (exercise-05) when the residual bias matters.
 - **Using predicted rank for propensity lookup.** `p_k` is a
   property of the **served** list (the list the click was collected
   under), not the ranked list the model currently predicts. Using
