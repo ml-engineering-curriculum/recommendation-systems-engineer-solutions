@@ -114,8 +114,10 @@ def load_ltr_svmlight(path: str):
                     f"qid {q} appears non-contiguously; sort the file by qid first")
             seen_qids.add(q)
             cur = q
-    # Group sizes = run-length encoding of qid
-    group = np.bincount((np.cumsum(changes).astype(int)))
+    # Group sizes = run-length encoding of qid. np.diff drops one element,
+    # so prepend 0 for the first row (which is always the start of group 0).
+    group_idx = np.concatenate([[0], np.cumsum(changes).astype(int)])
+    group = np.bincount(group_idx)
     assert group.sum() == len(y), (group.sum(), len(y))
     return X.toarray().astype(np.float32), y.astype(np.int32), group
 ```

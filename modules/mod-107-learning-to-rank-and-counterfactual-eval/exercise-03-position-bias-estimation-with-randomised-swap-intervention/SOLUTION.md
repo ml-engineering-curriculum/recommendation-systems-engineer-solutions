@@ -72,7 +72,10 @@ production ranker chooses: d_1, d_2, ..., d_K
                              ▼
     log for every impression: query_id, session_id, served_position,
                               item_id, clicked, bucket ∈ {ctrl, swap},
-                              original_rank (production rank)
+                              original_rank (production rank),
+                              swap_k1, swap_k2 (the chosen swap pair,
+                              recorded on every row of a treated query;
+                              NaN for ctrl rows)
 ```
 
 **Why swap, not full permutation**: a full uniform shuffle (the
@@ -130,15 +133,22 @@ import pandas as pd
 def propensity_from_swaps(impressions: pd.DataFrame, K: int,
                           anchor: int = 1) -> dict:
     """impressions: columns [session_id, query_id, item_id,
-    served_position, clicked, bucket].
-    Returns {'p_hat': np.ndarray of length K+1 indexed 1..K,
+    served_position, clicked, bucket, swap_k1, swap_k2].
+    Returns {'p_hat': np.ndarray of length K; index i corresponds to
+             served position i+1 (so p_hat[0] == 1.0 by the p_1 anchor
+             and p_hat[K-1] is the propensity for position K),
              'ci_log_ratio_adjacent': list of (k, k+1, lo, hi)}.
     """
     swap = impressions[impressions.bucket == "swap"]
     adjacent = {}
     for k in range(1, K):
-        up = swap[swap.served_position == k]
-        down = swap[swap.served_position == k + 1]
+        # Only rows from queries whose treatment swapped exactly (k, k+1).
+        # Pooling across every treated row includes positions unaffected by
+        # the realised swap, so relevance would no longer cancel in the
+        # ratio-of-CTRs estimator.
+        pair_rows = swap[(swap.swap_k1 == k) & (swap.swap_k2 == k + 1)]
+        up = pair_rows[pair_rows.served_position == k]
+        down = pair_rows[pair_rows.served_position == k + 1]
         c_up, n_up = up.clicked.sum(), len(up)
         c_dn, n_dn = down.clicked.sum(), len(down)
         if n_up == 0 or n_dn == 0 or c_dn == 0:

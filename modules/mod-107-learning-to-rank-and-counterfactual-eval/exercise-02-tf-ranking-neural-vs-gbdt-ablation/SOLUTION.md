@@ -121,12 +121,18 @@ def make_tfr_model(feature_dim: int, hidden=(256, 128, 64), dropout=0.1):
     return tf.keras.Model(inputs=inp, outputs=out)
 
 
-def listwise_dataset_from_mslr(X, y, group, list_size=200):
+def listwise_dataset_from_mslr(X, y, group, list_size=200,
+                               truncate_by_relevance=True):
     """Pack rows into fixed-size lists per query, padding with sentinel.
 
-    For queries longer than list_size, truncate (keep top-rel first
-    is safest for training). For shorter queries, pad with zero
-    features and a -1 label mask so the loss ignores them.
+    For queries longer than list_size, truncate. Pass
+    ``truncate_by_relevance=True`` for training (keep the highest-labelled
+    docs — safest training signal) and ``False`` for validation/test, which
+    uses a label-independent truncation so NDCG is computed against the same
+    pool of competitors the GBDT baseline sees. Using label-sorted truncation
+    on validation drops low-relevance competitors using ground-truth labels
+    and inflates the neural model's reported NDCG. For shorter queries, pad
+    with zero features and a 0 mask so the loss ignores them.
     """
     import numpy as np
     xs, ys, masks = [], [], []
@@ -134,8 +140,11 @@ def listwise_dataset_from_mslr(X, y, group, list_size=200):
     for g in group:
         X_q = X[i:i+g]; y_q = y[i:i+g]; i += g
         if g > list_size:
-            # Prefer keeping high-rel docs; sort by -rel then truncate.
-            order = np.argsort(-y_q)[:list_size]
+            if truncate_by_relevance:
+                order = np.argsort(-y_q)[:list_size]
+            else:
+                # Deterministic, label-independent truncation for eval.
+                order = np.arange(list_size)
             X_q, y_q = X_q[order], y_q[order]
             m = np.ones(list_size, dtype=np.float32)
         else:
@@ -158,7 +167,10 @@ import tensorflow_ranking as tfr
 from tfr_model import make_tfr_model, listwise_dataset_from_mslr
 
 X_tr, y_tr, m_tr = listwise_dataset_from_mslr(X_train, y_train, g_train)
-X_va, y_va, m_va = listwise_dataset_from_mslr(X_vali,  y_vali,  g_vali)
+# Validation must not truncate by relevance — doing so leaks labels and makes
+# the neural NDCG incomparable with the GBDT baseline (which sees full queries).
+X_va, y_va, m_va = listwise_dataset_from_mslr(X_vali, y_vali, g_vali,
+                                              truncate_by_relevance=False)
 
 Q, L, F = X_tr.shape
 scorer = make_tfr_model(F)
@@ -168,8 +180,8 @@ def score_list(x):  # x: [B, L, F]
     s = scorer(flat)
     return tf.reshape(s, [tf.shape(x)[0], L])
 
-model = tf.keras.Model(inputs=tf.keras.Input(shape=(L, F)),
-                       outputs=score_list(tf.keras.Input(shape=(L, F))))
+inputs = tf.keras.Input(shape=(L, F))
+model = tf.keras.Model(inputs=inputs, outputs=score_list(inputs))
 
 loss = tfr.keras.losses.SoftmaxLoss(name="listwise_softmax")
 # alternatives to swap in for the ablation:

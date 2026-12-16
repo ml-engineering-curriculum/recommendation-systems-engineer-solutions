@@ -82,14 +82,17 @@ def ips_lambdarank_grad(scores, clicks, positions, propensities,
     scores[i]       predicted score for doc i (ordering i follows the served order)
     clicks[i]       1 if clicked, 0 otherwise
     positions[i]    served rank (1-indexed), used to index propensities
-    propensities    vector of p_k indexed 1..K (p_1 = 1 by anchor)
+    propensities    length-K vector returned by exercise-03's
+                    propensity_from_swaps(...)["p_hat"]: index 0 is served
+                    position 1, index k-1 is served position k. Index with
+                    (positions - 1), not with positions directly, or every
+                    weight is shifted by one position and position K raises
+                    IndexError.
     Returns an array of per-doc pseudo-gradients (λ_i).
     """
     n = len(scores)
-    # IPS weight per doc: inverse propensity for clicked docs, 1 for non-clicked
-    w = np.where(clicks == 1,
-                 1.0 / np.clip(propensities[positions], eps, 1.0),
-                 1.0)
+    # Inverse propensity for each served position (length n).
+    inv_p = 1.0 / np.clip(propensities[positions - 1], eps, 1.0)
     # Pair every clicked doc i with every non-clicked doc j; direction: i preferred over j
     I = np.where(clicks == 1)[0]
     J = np.where(clicks == 0)[0]
@@ -104,8 +107,13 @@ def ips_lambdarank_grad(scores, clicks, positions, propensities,
             s_ij = scores[i] - scores[j]
             sigmoid = 1.0 / (1.0 + np.exp(s_ij))  # = P(j > i)
             delta_ndcg = abs(discount[i] - discount[j])  # |gain_i - gain_j|·|discount swap|; with binary gains, factor simplifies
-            # IPS weight: use the clicked doc's weight
-            weight = w[i]
+            # Dual-propensity IPS (Hu et al. 2019, "Unbiased LambdaMART"):
+            # reweighting only the clicked side leaves a residual bias when the
+            # non-clicked doc's "unclicked" status is itself driven by its own
+            # examination propensity. Weighting the pair by 1/(p_i · p_j)
+            # corrects for the joint probability that i is observed-and-clicked
+            # while j is observed-and-not-clicked.
+            weight = inv_p[i] * inv_p[j]
             lam = weight * sigmoid * delta_ndcg
             lambdas[i] += lam
             lambdas[j] -= lam
@@ -114,13 +122,18 @@ def ips_lambdarank_grad(scores, clicks, positions, propensities,
 
 Three properties the review will check:
 
-- **Propensity indexing.** `propensities[positions]` must index by
-  **served position**, not by predicted rank. A model with a bad
-  logging-position attribute will silently use the wrong weight.
-- **Weight for the clicked doc, not the pair.** IPS reweights
-  observed outcomes (clicks); the non-clicked doc in a pair is a
-  negative under both the biased and unbiased objectives and does
-  not carry an inverse-propensity weight.
+- **Propensity indexing.** Index by **served position**, not by
+  predicted rank, and align 1-indexed positions with the length-K
+  `p_hat` returned by exercise-03 by using `propensities[positions - 1]`.
+  Indexing with `positions` directly shifts every weight by one and
+  raises `IndexError` on position K.
+- **Reweight both sides of the pair.** Dividing only the clicked
+  doc by `1/p_i` leaves the pair biased, because the non-clicked
+  doc's status also depends on its own examination propensity:
+  with two equally relevant docs at positions with `p=1` and
+  `p=0.5`, only-clicked IPS produces a spurious preference for the
+  top position. Weight the pair by `1/(p_i · p_j)` (equivalently:
+  weight both sides of the pair).
 - **No weight explosion at low propensity.** `p_k` for `k = 10`
   can be ~0.1–0.2; a bug in exercise-03 can push it to ~0.01,
   making `1/p_k ≈ 100` and swamping the batch. Clip at a stated
@@ -152,11 +165,12 @@ import numpy as np
 def generate_clicks(y_rel, served_positions, propensities, rng):
     """y_rel: graded labels of served docs (1-D array).
     served_positions: 1-indexed served rank of each doc.
-    propensities: p_k vector indexed 1..K.
+    propensities: length-K vector from exercise-03's p_hat (index 0 = position 1).
     Returns a binary click vector.
     """
     r = (np.power(2.0, y_rel) - 1.0) / (np.power(2.0, y_rel.max()) - 1.0)
-    p = propensities[served_positions]
+    # 1-indexed served position -> 0-indexed p_hat entry.
+    p = propensities[served_positions - 1]
     return (rng.random(len(y_rel)) < (r * p)).astype(np.int8)
 ```
 
@@ -293,11 +307,14 @@ A reference-quality submission scores **≥ 14/18** with no zero rows.
 
 ## 5. Common mistakes
 
-- **Reweighting pairs, not clicks.** The textbook mistake in IPS-
-  LTR: multiplying the pairwise loss contribution by `1 / p_k` for
-  both the clicked and non-clicked doc, which double-counts the
-  weight. The weight attaches to the *observed outcome* (the
-  click), not to the comparison.
+- **Weighting only the clicked side of a pair.** The naïve IPS-LTR
+  formulation that multiplies a `(clicked, unclicked)` pair's
+  gradient by `1 / p_i` (clicked) and leaves `j` (unclicked) at
+  weight 1 is not unbiased for the pairwise preference: whether
+  `j` is unclicked is itself gated by `p_j`. Use the
+  dual-propensity weight `1 / (p_i · p_j)` (Hu et al. 2019,
+  "Unbiased LambdaMART"), equivalently applying the inverse
+  propensity to both sides of the pair.
 - **Using predicted rank for propensity lookup.** `p_k` is a
   property of the **served** list (the list the click was collected
   under), not the ranked list the model currently predicts. Using
