@@ -8,3 +8,4 @@
 | 2026-12-10 | `fill-mod-103-features-feature-stores-and-parity-solutions` | `mod-103-features-feature-stores-and-parity` | Fill mod-103-features-feature-stores-and-parity module exercise solutions |
 | 2026-12-11 | `fill-mod-104-candidate-generation-and-ann-retrieval-solutions` | `mod-104-candidate-generation-and-ann-retrieval` | Fill mod-104-candidate-generation-and-ann-retrieval module exercise solutions |
 | 2026-12-12 | `fill-mod-105-deep-ranking-models-and-multitask-solutions` | `mod-105-deep-ranking-models-and-multitask` | Fill mod-105-deep-ranking-models-and-multitask module exercise solutions |
+| 2026-12-15 | `fill-mod-107-learning-to-rank-and-counterfactual-eval-solutions` | `mod-107-learning-to-rank-and-counterfactual-eval` | Fill mod-107-learning-to-rank-and-counterfactual-eval module exercise solutions |
