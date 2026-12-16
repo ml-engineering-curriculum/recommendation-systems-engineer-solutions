@@ -14,7 +14,7 @@ The field's practical fix (Joachims, Swaminathan, Schnabel KDD 2017;
 Wang, Bendersky et al. WSDM 2018) is the **examination hypothesis**:
 
 > P(click = 1 | q, d, pos k) = P(examined | pos k) · P(relevant | q, d)
->                            = p_k · r(q, d)
+> = p_k · r(q, d)
 
 where `p_k` is the **position propensity** and `r(q, d)` is the
 unbiased relevance. If you can estimate `p_k`, you can divide clicks
