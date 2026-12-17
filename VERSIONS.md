@@ -10,3 +10,4 @@
 | 2026-12-12 | `fill-mod-105-deep-ranking-models-and-multitask-solutions` | `mod-105-deep-ranking-models-and-multitask` | Fill mod-105-deep-ranking-models-and-multitask module exercise solutions |
 | 2026-12-15 | `fill-mod-107-learning-to-rank-and-counterfactual-eval-solutions` | `mod-107-learning-to-rank-and-counterfactual-eval` | Fill mod-107-learning-to-rank-and-counterfactual-eval module exercise solutions |
 | 2026-12-14 | `fill-mod-106-sequential-and-session-recsys-solutions` | `mod-106-sequential-and-session-recsys` | Fill mod-106-sequential-and-session-recsys module exercise solutions |
+| 2026-12-16 | `fill-mod-108-bandits-rl-and-exploration-solutions` | `mod-108-bandits-rl-and-exploration` | Fill mod-108-bandits-rl-and-exploration module exercise solutions |
