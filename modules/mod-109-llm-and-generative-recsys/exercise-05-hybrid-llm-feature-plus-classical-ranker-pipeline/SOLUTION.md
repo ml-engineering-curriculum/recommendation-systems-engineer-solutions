@@ -141,10 +141,10 @@ Related solutions:
 
 | Name | Formula | Notes |
 |---|---|---|
-| `emb_cosine` | `user.history_emb · item.title_emb / |..|` | main similarity signal |
-| `topic_overlap` | `|user.topics ∩ item.topics|` | sparse but fast |
+| `emb_cosine` | `cos(user.history_emb, item.title_emb)` | main similarity signal |
+| `topic_overlap` | `len(user.topics ∩ item.topics)` | sparse but fast |
 | `tone_match` | `user.preferred_tone == item.tone` | boolean |
-| `retrieval_score` | from retrieval stage | float | |
+| `retrieval_score` | from retrieval stage | float score, passthrough |
 | `history_last_click_item_sim` | cos(last clicked emb, item emb) | recency-weighted similarity |
 
 **Closed taxonomies are non-negotiable.** Freeform LLM output
