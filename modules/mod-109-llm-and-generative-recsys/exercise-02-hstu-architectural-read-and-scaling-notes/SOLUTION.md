@@ -20,8 +20,11 @@ three artefacts:
    budget, serving-flop budget, model-family selection).
 3. **A scaled-down "playbook"** — not a running HSTU replica,
    but a sized-down block design in PyTorch that compiles,
-   runs on a laptop, and reproduces HSTU's shape (point-wise
-   gating, no softmax, linearised time-mixing).
+   runs on a laptop, and reproduces HSTU's shape (`SiLU(QK^T +
+   rel_bias) V` attention replacing softmax, pointwise-gated
+   feed-forward, and a writeup that attributes throughput to
+   ragged attention + Stochastic Length rather than to a sub-
+   quadratic kernel).
 
 A reference-quality submission is a **written design document
 with code excerpts** that would let a reader implement a scaled-
@@ -75,28 +78,42 @@ signal. Implication: the sequence length grows with surface
 coverage, not just catalogue size — and sequence lengths of 10k+
 per user are routine, which is what forces the next decision.
 
-**2. Pointwise gating in place of softmax attention.** A standard
-Transformer block computes `softmax(QK^T / sqrt(d)) V`. HSTU's
-"HSTU block" instead applies `silu(U ⊙ V')` — **element-wise**
-multiplication (⊙) between two projected streams after a SiLU
-non-linearity. No softmax, no `QK^T`, no O(N²) memory at the
-attention step. The design is in the spirit of **gated linear
+**2. Pointwise SiLU attention in place of softmax attention.** A
+standard Transformer block computes `softmax(QK^T / sqrt(d)) V`.
+HSTU's attention (Zhai et al. 2024 §3.2, Equation 2) still forms
+`QK^T` and still multiplies by `V`, but **replaces the row-wise
+softmax with a pointwise SiLU non-linearity and an additive
+relative-position bias**: the attention operator is
+`SiLU(QK^T + rel_bias) · V`. The scores are gated, not normalised
+— there is no per-row probability simplex. The paper credits this
+substitution (together with a SiLU-gated two-stream FFN in the
+spirit of GLUs and GAUs) with the stability and quality wins seen
+at trillion-parameter scale. Lineage worth citing: **gated linear
 units** (Dauphin, Fan, Auli, Grangier, 2017, *Language Modeling
 with Gated Convolutional Networks*) and the **gated attention
 unit (GAU)** of Hua, Dai, Liu, Le, 2022, *Transformer Quality in
-Linear Time*. The paper reports that at trillion-parameter scale
-the pointwise formulation is both a quality win and an efficiency
-win.
+Linear Time*. Note what this is **not**: HSTU is still `O(N²)`
+per-sequence in the attention step; the pointwise non-linearity
+changes the *shape* of the operator, not its asymptotic cost.
 
-**3. Linear-complexity time-mixing.** The pointwise block is
-composed with a **linear time-mixing** operator (closer in spirit
-to the state-space models of Gu, Goel, Ré, 2022, *S4*, or to
-Katharopoulos, Vyas, Pappas, Fleuret, 2020, *Transformers are
-RNNs: Fast Autoregressive Transformers with Linear Attention*).
-Per the paper's cost tables, HSTU is `~O(N)` or `~O(N log N)`
-per-sequence instead of `O(N²)` — the exact flop count depends on
-exact block choices; the submission should NOT quote a number
-without citing a paper table.
+**3. Ragged attention and Stochastic Length for throughput.** The
+asymptotic cost of HSTU's attention is the same `O(N²)` as a
+standard Transformer, so the practical cost advantage has to come
+from engineering, not asymptotics. Two levers from §3.2 do that
+work. **Ragged attention** runs the SiLU-attention kernel over
+*variable-length* sequences with no padding — each user's history
+is attended to at its true length, and the `O(N²)` cost is paid
+per-user, not per-batch-maximum. **Stochastic Length (SL)** is a
+training-time regulariser that subsamples long histories to a
+shorter prefix with a chosen probability; it keeps the effective
+training cost bounded while preserving the long-tail of lengths
+at a controlled sampling rate. The submission should state
+clearly that neither lever is a sub-`O(N²)` kernel (so comparisons
+to linear-attention variants — Katharopoulos et al. 2020,
+Transformers-are-RNNs; or state-space models — Gu et al. 2022, S4
+— are illustrative, not substitutes for HSTU's design). Flop
+counts and throughput numbers belong in the writeup only when
+accompanied by a paper-table citation.
 
 **4. Generative multi-task training with action-conditioned
 heads.** HSTU is trained as a single generative decoder, but the
@@ -131,81 +148,112 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-class LinearTimeMixer(nn.Module):
-    """Causal linear 'attention' as a prefix-sum over featurised
-    keys/values. See Katharopoulos et al. 2020 for the derivation
-    and numerical caveats; HSTU's exact mixer differs — the paper
-    is the authoritative description. This is a readable stand-in
-    that preserves linear complexity in the sequence dim."""
+class HSTUAttention(nn.Module):
+    """HSTU's SiLU-normalised attention (Zhai et al. 2024 §3.2,
+    Equation 2):
 
-    def __init__(self, d: int):
+        A(X) = SiLU(QK^T + rel_bias) · V
+
+    Differences from a standard Transformer attention:
+      * ``SiLU`` is pointwise, replacing the row-wise softmax —
+        scores are gated, not normalised to a simplex.
+      * ``rel_bias`` is an additive relative-position bias.
+
+    Note what this is NOT: there is no kernelised linear-attention
+    trick here. The operator is still O(T^2) per sequence in both
+    compute and memory; HSTU's throughput advantage comes from
+    ragged tensors and Stochastic Length in §3.2, not from a
+    sub-O(T^2) kernel. A dense/padded [B, T, T] score matrix is
+    adequate for a laptop-scale readable stand-in; a production
+    implementation would use the paper's ragged attention kernel."""
+
+    def __init__(self, d: int, heads: int = 4):
         super().__init__()
+        assert d % heads == 0
+        self.heads = heads
+        self.d_head = d // heads
         self.q_proj = nn.Linear(d, d, bias=False)
         self.k_proj = nn.Linear(d, d, bias=False)
         self.v_proj = nn.Linear(d, d, bias=False)
+        # Simplified single-scalar bias per head; the paper's
+        # bucketised relative-position bias is a straight extension.
+        self.rel_bias = nn.Parameter(torch.zeros(heads, 1, 1))
 
-    def feature_map(self, x):
-        # ELU + 1 keeps values positive so partial sums are
-        # well-behaved; several linear-attention variants use
-        # this trick (Katharopoulos et al.).
-        return F.elu(x) + 1.0
-
-    def forward(self, x):
-        # x: [B, T, d]
-        Q = self.feature_map(self.q_proj(x))
-        K = self.feature_map(self.k_proj(x))
-        V = self.v_proj(x)
-        KV = torch.cumsum(torch.einsum("btd,bte->btde", K, V), dim=1)
-        Z = torch.cumsum(K, dim=1)
-        num = torch.einsum("btd,btde->bte", Q, KV)
-        den = torch.einsum("btd,btd->bt", Q, Z).unsqueeze(-1).clamp_min(1e-6)
-        return num / den
+    def forward(self, x, causal_mask: torch.Tensor | None = None):
+        B, T, D = x.shape
+        q = self.q_proj(x).view(B, T, self.heads, self.d_head).transpose(1, 2)
+        k = self.k_proj(x).view(B, T, self.heads, self.d_head).transpose(1, 2)
+        v = self.v_proj(x).view(B, T, self.heads, self.d_head).transpose(1, 2)
+        scores = torch.einsum("bhtd,bhsd->bhts", q, k) + self.rel_bias
+        if causal_mask is not None:
+            # SiLU(0) == 0, so zeroing masked scores is the natural
+            # analogue of -inf masking under softmax.
+            scores = scores.masked_fill(causal_mask, 0.0)
+        attn = F.silu(scores)                                 # pointwise, not softmax
+        out = torch.einsum("bhts,bhsd->bhtd", attn, v)
+        return out.transpose(1, 2).reshape(B, T, D)
 
 
 class HSTUBlock(nn.Module):
     """A deliberately small, readable HSTU-shaped block.
 
-    The pointwise-gating thesis — silu(U) ⊙ V — is preserved.
-    The paper's exact two-branch projection + linear mixer differs
-    and should be cross-referenced against §3 of Zhai et al. 2024.
+    Two HSTU-flavoured pieces are preserved:
+      * Attention: ``SiLU(QK^T + rel_bias) V`` — pointwise non-
+        linearity in place of row-wise softmax (§3.2, Eq. 2).
+      * Feed-forward: ``silu(U) ⊙ V`` two-stream pointwise gating
+        in the spirit of GLU (Dauphin et al. 2017) and GAU (Hua
+        et al. 2022).
+
+    The real paper's block differs in projection structure and
+    normalisation; the reviewer should read Zhai et al. 2024 §3
+    before reimplementing for production.
     """
 
-    def __init__(self, d: int = 128, d_ff: int = 256):
+    def __init__(self, d: int = 128, d_ff: int = 256, heads: int = 4):
         super().__init__()
-        self.ln = nn.LayerNorm(d)
+        self.ln1 = nn.LayerNorm(d)
+        self.attn = HSTUAttention(d, heads=heads)
+        self.ln2 = nn.LayerNorm(d)
         # Two projections — the "U" and "V'" streams.
         self.u_proj = nn.Linear(d, d_ff)
         self.v_proj = nn.Linear(d, d_ff)
-        self.mix = LinearTimeMixer(d_ff)
         self.out_proj = nn.Linear(d_ff, d)
 
-    def forward(self, x):
-        y = self.ln(x)
-        u = self.u_proj(y)
-        v = self.v_proj(y)
-        v = self.mix(v)                     # linear time mix on V stream
-        gated = F.silu(u) * v               # <-- pointwise gating
-        return x + self.out_proj(gated)     # residual
+    def forward(self, x, causal_mask=None):
+        x = x + self.attn(self.ln1(x), causal_mask=causal_mask)
+        y = self.ln2(x)
+        gated = F.silu(self.u_proj(y)) * self.v_proj(y)       # <-- pointwise gating
+        return x + self.out_proj(gated)                       # residual
 
     def extra_flop_estimate(self, B: int, T: int, d: int, d_ff: int) -> int:
-        """Rough FLOP count per block per step, for a scaling
-        writeup. Linear in T — contrast softmax attention's T^2."""
-        linear_proj = 3 * 2 * B * T * d * d_ff      # u_proj + v_proj + out_proj
-        mixer       = 6 * B * T * d_ff * d_ff       # cumsum einsums, approx
-        return linear_proj + mixer
+        """Rough FLOP count per block per step for a scaling writeup.
+        The attention term is O(T^2 * d) — same asymptotic class as
+        a softmax Transformer. HSTU's wall-clock wins come from
+        ragged kernels and Stochastic Length, not from a smaller T
+        exponent."""
+        attn   = 4 * B * self.attn.heads * T * T * self.attn.d_head  # QK^T + attn·V
+        proj   = 2 * B * T * d * d                                   # Q, K, V projections share d
+        ffn    = 3 * 2 * B * T * d * d_ff                            # u_proj + v_proj + out_proj
+        return attn + proj + ffn
 ```
 
 Two notes on what this is and is not:
 
 - **This is a shape fit, not a reproduction.** The block exposes
-  the two decisions a reviewer most wants to see: (a) pointwise
-  gating (`silu(U) * V`), (b) linear-complexity time mixing. The
-  real paper's block differs in the projection structure and in
-  the exact normalisation; the reviewer should read Zhai et al.
-  2024 §3 before reimplementing for production.
-- **No softmax, no `QK^T`.** A learner who inserts softmax
-  anywhere here has reproduced a Gated-Attention-Unit-flavoured
-  Transformer, not HSTU's linear-complexity design.
+  the two decisions a reviewer most wants to see: (a) SiLU-gated
+  attention over `QK^T + rel_bias` in place of softmax, (b)
+  pointwise-gated feed-forward (`silu(U) * V`). The real paper's
+  block differs in the projection structure and in the exact
+  normalisation; the reviewer should read Zhai et al. 2024 §3
+  before reimplementing for production.
+- **Same asymptotic cost as a Transformer, different constants.**
+  A learner who claims HSTU is sub-`O(T^2)` has read the wrong
+  paper; the SiLU pointwise non-linearity does not change the
+  score-matrix shape. Throughput at scale comes from the ragged
+  attention kernel and Stochastic Length (§3.2), not from a
+  linear-attention trick. A learner who re-inserts softmax here
+  has lost the paper's stability-at-scale claim but has not
+  changed the asymptotic FLOP class.
 
 ### 2.3 Scaling summary
 
@@ -258,7 +306,7 @@ contents, mapping the paper to the mod-111 production pattern:
 |---|---|---|
 | What is a token? | Typed user action with context | Decide: impressions in + explicit feedback out? interactions in + any logged event out? |
 | Sequence length per user | > 10k at trillion-parameter scale | Measure 95th percentile user-history length; budget serving memory |
-| Attention primitive | Pointwise gated + linear time-mix | Prototype with 2-layer HSTU-shaped block vs standard Transformer at matched compute |
+| Attention primitive | `SiLU(QK^T + rel_bias) V` + pointwise-gated FFN; ragged + Stochastic Length for throughput | Prototype with 2-layer HSTU-shaped block vs standard Transformer at matched compute |
 | Loss | Multi-head generative over action types | Enumerate action types; verify the training set covers rare ones |
 | Training infra | Tensor + sequence parallel, mixed precision | Measure GPU-hour per 1B params for your 32-GPU box, project cost |
 | Serving infra | Distilled student / per-user state cache | Specify distillation target; measure p99 of state cache lookup |
@@ -272,19 +320,25 @@ This is a design exercise; validation is on the writeup and
 sized-down code, not on a Recall@K number.
 
 1. **Block fidelity.** Peer-review the `HSTUBlock` definition
-   against Zhai et al. 2024 §3. The three must-haves: (a) no
-   softmax, (b) pointwise gating of two streams, (c) at least
-   one sub-operator with sequence-complexity better than O(N²).
-   A reviewer who cannot locate all three in the submission's
-   code should mark it insufficient.
+   against Zhai et al. 2024 §3. The three must-haves: (a) the
+   attention operator is `SiLU(QK^T + rel_bias) V` — pointwise
+   SiLU replacing row-wise softmax — not raw softmax attention;
+   (b) a pointwise-gated two-stream feed-forward (`silu(U) * V`);
+   (c) the submission attributes throughput to ragged attention
+   and Stochastic Length (§3.2), not to a linear-attention or
+   state-space kernel. A reviewer who cannot locate all three in
+   the submission's code and writeup should mark it insufficient.
 2. **Shape sanity.** Run `HSTUBlock(d=128, d_ff=256)` on a
    `[B=8, T=512, d=128]` tensor. Output is `[8, 512, 128]`,
    no NaNs, no OOM on a laptop GPU (< 2 GiB peak).
 3. **FLOP accounting.** The submission includes a written FLOP
-   estimate as a function of `T` and shows it is `o(T^2)` (i.e.,
-   the T² term is absent). A naive learner who re-adds
-   `softmax(QK^T)` as a "safety net" ends up at `O(T^2)` and the
-   whole scaling thesis falls over — audit for this.
+   estimate as a function of `T` and correctly identifies the
+   attention term as `O(T^2 * d)` — the same asymptotic class as
+   a softmax Transformer, with the wall-clock saving coming from
+   ragged tensors and Stochastic Length. A writeup that claims a
+   sub-`O(T^2)` attention step has misread the paper; audit for
+   this. The concrete cost table should cite Zhai et al. 2024
+   rather than quoting invented numbers.
 4. **Scaling writeup covers all five sections.** Empirical
    finding, practical implication, regime-of-validity, serving
    cost separate from training cost, and public-data caveat.
@@ -308,8 +362,8 @@ sized-down code, not on a Recall@K number.
 | Criterion | 0 — missing | 1 — partial | 2 — strong |
 |---|---|---|---|
 | Names the five load-bearing design decisions | Names 1–2 | Names 3–4, miscategorises one | Five decisions, each with the citation that motivates it |
-| Pointwise gating explained and coded | Says "it's not softmax" | Code has `silu(U) * V` but no justification | `silu(U) * V` with GLU / GAU citation and numerical justification |
-| Linear time mixing explained and coded | Talks about complexity but code is O(T²) | Linear mixer coded, no complexity table | Linear mixer coded + per-block FLOP table + public-data caveat |
+| SiLU attention + pointwise-gated FFN explained and coded | Says "it's not softmax" | Attention uses SiLU but FFN isn't gated, or vice versa | Attention is `SiLU(QK^T + bias) V` AND FFN is `silu(U) * V`, each with its citation (Zhai et al. §3.2; GLU / GAU) |
+| Ragged attention + Stochastic Length explained | "HSTU is linear-time" | Mentions one of ragged / SL | Both named and attributed to §3.2, with explicit note that asymptotic attention cost is still `O(T^2)` |
 | Action-conditioned multi-task formulation | "It's multi-task" | Mentions multiple heads, not typed | Typed action tokens + per-type heads + contrast with MMoE |
 | Scaling result discussed correctly | Quotes Chinchilla without HSTU specifics | Covers power law, not regime / data boundary | All five sections of 2.3, with LM-scaling cross-references |
 | Scaled-down block runs on a laptop | Doesn't run | Runs but memory grows O(T²) | Runs, peak < 2 GiB at T=512, no NaNs across 100 steps |
@@ -324,10 +378,13 @@ rows.
 ## 5. Common mistakes
 
 - **"HSTU is just a Transformer with more parameters."** This
-  misses the attention-primitive redesign. The scaling result
-  depends on getting off the O(N²) cost curve — more parameters
-  with softmax attention would not reach the paper's compute
-  regime on reasonable infra.
+  misses the attention-primitive redesign. HSTU replaces the
+  row-wise softmax with a pointwise SiLU (over `QK^T + rel_bias`)
+  and bolts on ragged attention plus Stochastic Length for
+  throughput. The scaling result depends on this redesign — more
+  parameters stacked onto a plain softmax Transformer at Meta's
+  sequence lengths does not reach the paper's compute regime on
+  reasonable infra.
 - **Treating training-compute scaling as serving-compute
   scaling.** A model that is cost-optimal to train is almost
   certainly too heavy to serve at recsys QPS. The paper's
@@ -340,9 +397,21 @@ rows.
   KuaiRec) are missing the action-type variety that HSTU
   exploits; a sized-down reproduction on them is instructive but
   not a benchmark result. Label accordingly.
-- **Inserting softmax "as a safety net" into the block.** This
-  defeats the entire linear-complexity argument. Any residual
-  softmax on the sequence axis invalidates the FLOP table.
+- **Reinserting softmax "as a safety net" into the block.** The
+  SiLU pointwise non-linearity is the design the paper credits
+  for stability at scale; swapping it back for softmax reverts
+  to a standard Transformer attention and loses the §3.2 claim.
+  (Note: softmax vs. SiLU does not move the asymptotic FLOP
+  class — both are `O(T^2)` in the score matrix — so writeups
+  that blame "O(T^2)" on softmax here have the causality wrong.)
+- **Describing HSTU as linear-time or sub-`O(T^2)` in sequence
+  length.** HSTU's attention explicitly computes `QK^T` (§3.2,
+  Eq. 2); the only change versus a softmax Transformer is the
+  normaliser. Efficiency at scale comes from ragged kernels and
+  Stochastic Length, not from a kernelised linear-attention
+  trick. A submission that implements a prefix-sum "linear mixer"
+  and calls it HSTU has reproduced a Katharopoulos-style model,
+  not HSTU.
 - **Describing HSTU as an LLM / chat model.** HSTU is a
   generative *recsys transducer*, not a language model. It is
   trained on action tokens, not words. The confusion is natural
@@ -350,9 +419,10 @@ rows.
   that will trip up the operational playbook.
 - **Confusing HSTU with TIGER.** Both are "generative recsys".
   TIGER (mod-109 exercise-01) is RQ-VAE semantic IDs + standard
-  T5 decoder, retrieval-sized. HSTU is linear-complexity trunk +
-  action tokens, trillion-parameter ranking-and-retrieval. Do
-  not describe TIGER's RQ-VAE mechanism as if it is HSTU's.
+  T5 decoder, retrieval-sized. HSTU is SiLU-attention trunk +
+  ragged kernels + action tokens, trillion-parameter ranking-and-
+  retrieval. Do not describe TIGER's RQ-VAE mechanism as if it is
+  HSTU's.
 - **Over-citing the Chinchilla result.** Chinchilla is a
   language-model result; HSTU is a recsys result. The *shape* of
   the power-law finding is comparable (and worth citing), but

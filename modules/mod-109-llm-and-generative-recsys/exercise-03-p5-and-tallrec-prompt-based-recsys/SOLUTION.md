@@ -163,6 +163,9 @@ class P5SeqDataset(Dataset):
         self.tok = T5Tokenizer.from_pretrained(tokenizer_name)
         self.max_in, self.max_out = max_in, max_out
 
+    def __len__(self):
+        return len(self.rows)
+
     def __getitem__(self, i):
         r = self.rows[i]
         src = SEQ_TEMPLATE.format(

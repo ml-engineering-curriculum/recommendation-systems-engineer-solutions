@@ -231,7 +231,14 @@ class RQVAE(nn.Module):
             quants.append(q)
             codes.append(idx)
             losses.append(loss)
-            residual = residual - q         # subtract then quantize next
+            # Detach when forming the next residual. Codebook.forward
+            # returns an STE-wrapped quant whose derivative w.r.t.
+            # ``residual`` is the identity; subtracting it without
+            # detaching would zero out d(next_residual)/d(encoder),
+            # so commitment losses from levels 2..L could no longer
+            # update the encoder — a silent change to the RQ training
+            # objective.
+            residual = residual - q.detach()
         z_q = torch.stack(quants, dim=0).sum(dim=0)
         x_hat = self.decoder(z_q)
         recon_loss = F.mse_loss(x_hat, x)
@@ -306,11 +313,17 @@ import torch
 from transformers import T5Config, T5ForConditionalGeneration
 
 
-def build_tiger(code_vocab: int, L_plus_1: int,
-                extra_specials: int = 10):
-    """code_vocab = K * L + max_suffix + specials
-    L_plus_1 = L + 1 codes per item (suffix included)"""
-    vocab_size = code_vocab + extra_specials
+SPECIALS = 2  # 0 = pad, 1 = eos; reserved below every semantic slice
+
+
+def build_tiger(K: int, L: int, max_suffix: int,
+                extra_specials: int = SPECIALS):
+    """Vocab layout, low → high:
+      [0, extra_specials)                      — reserved specials
+      [extra_specials + l*K, extra_specials + (l+1)*K) — codebook l
+      [extra_specials + L*K, + max_suffix)     — collision suffixes
+    K = codebook size, L = number of codebooks."""
+    vocab_size = extra_specials + L * K + max_suffix
     cfg = T5Config(
         vocab_size=vocab_size,
         d_model=128, d_ff=1024,
@@ -325,11 +338,19 @@ def build_tiger(code_vocab: int, L_plus_1: int,
 
 Two bookkeeping choices to get right:
 
-- **Code offsets.** Each codebook has its own slice of the vocab:
-  codebook `l` emits IDs in `[l*K, (l+1)*K)`. Without offsets,
-  code 17 from codebook 1 and code 17 from codebook 2 share a
-  token — the model loses the ability to recognise which
-  codebook position it is generating.
+- **Code offsets, with specials reserved first.** Pad (0) and EOS (1)
+  must occupy the low end of the vocab. Semantic codes live ABOVE
+  that reservation: codebook `l` emits IDs in
+  `[extra_specials + l*K, extra_specials + (l+1)*K)`. A naive
+  "codebook `l` emits IDs in `[l*K, (l+1)*K)`" layout aliases
+  codebook-0 code 1 onto the EOS token — for any item whose first
+  code is 1, constrained decoding terminates on the first step and
+  the full `(c₁, …, c_L, a)` tuple is unreachable. Merely widening
+  `vocab_size` by `extra_specials` without shifting the codes does
+  not fix this; the shift has to happen at ID-assignment time.
+  Codebook-level offsets also preserve what codebook position each
+  token belongs to — code 17 from codebook 1 vs code 17 from
+  codebook 2 are distinct tokens, as they must be.
 - **History length.** Flatten the user's history to the last
   `H ≤ 20` items, each contributing `L+1 = 5` codes, so the
   encoder sees ≤ 100 tokens. Trimming at 20 items is the paper's
