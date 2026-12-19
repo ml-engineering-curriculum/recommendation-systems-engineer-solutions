@@ -188,10 +188,14 @@ def unit_ab(mp_factory, treatment_ranker, control_ranker,
             arm = "t" if rng.random() < alpha else "c"
             ranker = treatment_ranker if arm == "t" else control_ranker
             out = mp.step(ranker)
-            if out is None:
-                continue
-            _, trans = out
-            results[arm].append(int(trans))
+            # Supply exhaustion returns None — the buyer arrived but saw an
+            # empty slate, which is a *failed* transaction, not a missing
+            # observation. Dropping these shrinks the denominator and turns
+            # the per-buyer transaction rate into a conditional-on-supply
+            # rate, hiding exactly the spillover this exercise is built to
+            # measure.
+            trans = 0 if out is None else int(out[1])
+            results[arm].append(trans)
     rate_t = np.mean(results["t"]) if results["t"] else 0.0
     rate_c = np.mean(results["c"]) if results["c"] else 0.0
     return rate_t - rate_c
@@ -233,10 +237,10 @@ def cluster_ab(mp_factories, treatment_ranker, control_ranker,
             mp.reset_day()
             for _ in range(mp.n_buyers):
                 out = mp.step(ranker)
-                if out is None:
-                    continue
-                _, trans = out
-                results[arm].append(int(trans))
+                # Supply exhaustion → failed transaction, not a drop. See
+                # the matching comment in `unit_ab`.
+                trans = 0 if out is None else int(out[1])
+                results[arm].append(trans)
     rate_t = np.mean(results["t"]) if results["t"] else 0.0
     rate_c = np.mean(results["c"]) if results["c"] else 0.0
     return rate_t - rate_c
@@ -246,17 +250,45 @@ def cluster_ab(mp_factories, treatment_ranker, control_ranker,
 every buyer on treatment and once with every buyer on control.
 `ATE_truth = rate_pure_treatment − rate_pure_control`.
 
+```python
+# experiments/pure_world.py
+import numpy as np
+
+
+def pure_world_rate(mp_factory, ranker, days=14, seed=0):
+    """Per-buyer transaction rate when EVERY buyer sees `ranker`.
+
+    This is the pure-world outcome rate, not an arm difference. Do not
+    try to recover it from `unit_ab` with the same ranker in both arms —
+    that is an A/A test with expected difference zero regardless of how
+    well the ranker performs.
+    """
+    mp = mp_factory(seed)
+    outcomes = []
+    for _ in range(days):
+        mp.reset_day()
+        for _ in range(mp.n_buyers):
+            out = mp.step(ranker)
+            outcomes.append(0 if out is None else int(out[1]))
+    return float(np.mean(outcomes)) if outcomes else 0.0
+```
+
 ### 2.3 Detection logic
 
 ```python
 # detect.py
 def detection_report(mp_factory, treatment_ranker, control_ranker,
                      days=14, seed=0):
-    # Ground truth from pure-world simulations.
-    ate_truth = (unit_ab(mp_factory, treatment_ranker, treatment_ranker,
-                         alpha=0.5, days=days, seed=seed)
-                 - unit_ab(mp_factory, control_ranker, control_ranker,
-                           alpha=0.5, days=days, seed=seed))
+    # Ground truth from pure-world simulations: run one simulation with
+    # every buyer on treatment, another with every buyer on control, and
+    # subtract the per-buyer transaction rates. This is NOT the same as an
+    # A/A `unit_ab` call with the same ranker in both arms — that returns
+    # an expected-zero arm difference and erases the signal we're trying
+    # to measure.
+    ate_truth = (pure_world_rate(mp_factory, treatment_ranker,
+                                 days=days, seed=seed)
+                 - pure_world_rate(mp_factory, control_ranker,
+                                   days=days, seed=seed))
 
     ate_unit   = unit_ab(mp_factory, treatment_ranker, control_ranker,
                          days=days, seed=seed)

@@ -275,24 +275,45 @@ import numpy as np
 from scipy.stats import hypergeom
 
 
-def estimate_full_rank(sampled_ranks: np.ndarray, S: int, N: int) -> np.ndarray:
-    """Given observed sampled ranks (each in [0, S]) and the true pool
-    size N (= |V| − history), compute the posterior mean of the full rank
-    under a uniform prior. This is a mild re-expression of the paper's CI
-    estimator (Eq. 7). N must be the pool size for THIS user (subtract
-    history length per user) — mixing a global N with user-specific pool
-    sizes leaks the bias the correction is supposed to remove."""
-    # For each observed j, invert hypergeometric: expected r such that
-    # E[sampled_rank | r, S, N] = j is r · S / N; solve for r.
-    r_hat = sampled_ranks * (N / S)
-    return r_hat
+def _ci_weights(S: int, N: int, k: int) -> np.ndarray:
+    """Weights w[j], j ∈ [0, S], whose expectation under the hypergeometric
+    sampling of S negatives from a pool of N − 1 matches the full-rank
+    indicator 1[full_rank < k] at every candidate rank r ∈ [0, N − 1].
+
+    Thresholding a rescaled sampled rank does NOT give an unbiased estimator
+    of full HR@K: the sampled rank is a hypergeometric draw with
+    non-negligible mass at zero even when the full rank is well above k, so
+    any rescale-and-threshold rule over-counts hits. The paper's CI
+    estimator (Krichene & Rendle 2020, Eq. 7) is instead a linear estimator
+    in the observed sampled rank — i.e., a weight vector w[j] averaged
+    across users. We recover w[j] by least-squares on the linear system
+       P(j | r, S, N − 1) · w ≈ 1[r < k]   for r = 0, …, N − 1.
+    When S < k the system is under-determined and `lstsq` returns the
+    minimum-norm solution (small bias, bounded variance).
+    """
+    r_vals = np.arange(N)
+    j_vals = np.arange(S + 1)
+    # P[j, r] = P(sampled_rank = j | full_rank = r), i.e.
+    # hypergeom.pmf(j; population = N − 1, 'better' = r, draws = S).
+    P = hypergeom.pmf(j_vals[:, None], N - 1, r_vals[None, :], S)
+    target = (r_vals < k).astype(float)
+    w, *_ = np.linalg.lstsq(P.T, target, rcond=None)
+    return w
 
 
 def ci_corrected_hitrate_at_k(sampled_ranks: np.ndarray, S: int, N: int,
                               k: int) -> float:
-    """Bias-corrected HitRate@K from sampled ranks only."""
-    r_hat = estimate_full_rank(sampled_ranks, S, N)
-    return float((r_hat < k).mean())
+    """Bias-corrected HitRate@K from sampled ranks (Krichene–Rendle Eq. 7).
+
+    N must be the pool size for THIS user (|V| − |history_u|). Mixing a
+    global N with user-specific pool sizes leaks the bias the correction
+    is supposed to remove. For speed, cache `_ci_weights(S, N, k)` per
+    distinct `(S, N, k)` — in practice S and k are fixed across the eval
+    and only N varies by user.
+    """
+    w = _ci_weights(S, N, k)
+    j = np.asarray(sampled_ranks).astype(int)
+    return float(w[j].mean())
 ```
 
 (The paper proposes four estimators of increasing complexity and

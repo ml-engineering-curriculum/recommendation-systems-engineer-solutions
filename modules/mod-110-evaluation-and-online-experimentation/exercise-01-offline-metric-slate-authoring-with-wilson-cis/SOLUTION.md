@@ -273,6 +273,12 @@ def score_model(user_preds: dict[int, list[int]],
     ndcgs = np.array([ndcg_at_k(user_preds[u], user_relevant[u], k)     for u in users])
     mrrs  = np.array([mrr_at_k(user_preds[u], user_relevant[u], k)      for u in users])
 
+    # Truncate each user's prediction list to the first k before computing
+    # catalogue/diversity metrics so every row of the slate is evaluated at
+    # the same cutoff. Without this, a long prediction list hides top-K
+    # coverage or ILD regressions behind items that are never displayed.
+    topk_by_user = [user_preds[u][:k] for u in users]
+
     out = {
         "n_users": len(users),
         "k": k,
@@ -293,10 +299,8 @@ def score_model(user_preds: dict[int, list[int]],
             "mean": float(mrrs.mean()),
             "bootstrap": bootstrap_mean_ci(mrrs),
         },
-        "catalogue_coverage": catalogue_coverage(
-            [user_preds[u] for u in users], n_items),
-        "ild": intra_list_diversity(
-            [user_preds[u] for u in users], item_emb),
+        "catalogue_coverage": catalogue_coverage(topk_by_user, n_items),
+        "ild": intra_list_diversity(topk_by_user, item_emb),
     }
     return out
 ```
