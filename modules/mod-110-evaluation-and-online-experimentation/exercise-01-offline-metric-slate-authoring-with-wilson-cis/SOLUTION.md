@@ -64,12 +64,12 @@ and its CI method.
 | Metric | Formula (per user u) | Agg. | Binary? | CI |
 |---|---|---|---|---|
 | HitRate@K | 1 if any held-out item is in top-K, else 0 | mean over users | yes | Wilson |
-| Recall@K | `|held_out_u ∩ top_K_u| / |held_out_u|` | mean over users | no (fractional) | bootstrap over users |
-| Precision@K | `|held_out_u ∩ top_K_u| / K` | mean over users | no | bootstrap |
+| Recall@K | `\|held_out_u ∩ top_K_u\| / \|held_out_u\|` | mean over users | no (fractional) | bootstrap over users |
+| Precision@K | `\|held_out_u ∩ top_K_u\| / K` | mean over users | no | bootstrap |
 | MRR@K | `1/rank_first_hit` if hit in top-K else 0 | mean over users | no (continuous on [0,1]) | bootstrap |
 | NDCG@K | `DCG@K / IDCG@K` with binary or graded relevance | mean over users | no | bootstrap |
 | MAP@K | mean of precision at each hit position | mean over users | no | bootstrap |
-| Catalogue coverage @ K | distinct items ever shown / |V| | corpus-level | no | binomial CI on distinct count |
+| Catalogue coverage @ K | distinct items ever shown / \|V\| | corpus-level | no | binomial CI on distinct count |
 | Intra-list diversity (ILD) | `1 − mean cos(e_i, e_j)` over slate pairs | mean over slates | no | bootstrap |
 | Serendipity@K | hits on items outside user's historical categories / K | mean over users | no | bootstrap |
 | Gini on item-impression share | `Gini({impr_count_i})` | corpus-level | no | jackknife |
