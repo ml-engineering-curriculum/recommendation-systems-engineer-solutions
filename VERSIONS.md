@@ -12,3 +12,4 @@
 | 2026-12-14 | `fill-mod-106-sequential-and-session-recsys-solutions` | `mod-106-sequential-and-session-recsys` | Fill mod-106-sequential-and-session-recsys module exercise solutions |
 | 2026-12-16 | `fill-mod-108-bandits-rl-and-exploration-solutions` | `mod-108-bandits-rl-and-exploration` | Fill mod-108-bandits-rl-and-exploration module exercise solutions |
 | 2026-12-18 | `fill-mod-109-llm-and-generative-recsys-solutions` | `mod-109-llm-and-generative-recsys` | Fill mod-109-llm-and-generative-recsys module exercise solutions |
+| 2026-12-19 | `fill-mod-110-evaluation-and-online-experimentation-solutions` | `mod-110-evaluation-and-online-experimentation` | Fill mod-110-evaluation-and-online-experimentation module exercise solutions |
