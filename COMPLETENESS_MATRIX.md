@@ -2,14 +2,14 @@
 
 ML Engineering Curriculum · Level 40 · [learning](https://github.com/ml-engineering-curriculum/recommendation-systems-engineer-learning) · [solutions](https://github.com/ml-engineering-curriculum/recommendation-systems-engineer-solutions)
 
-_Generated 2026-12-13 by `aicg org completeness`._
+_Generated 2026-12-20 by `aicg org completeness`._
 
-**Overall: 69%**
+**Overall: 88%**
 
 | | Progress | Count |
 |---|---|---|
 | Learning | `██████████` 100% | 13/13 modules complete |
-| Solutions | `████░░░░░░` 39% | 27/70 exercises solved |
+| Solutions | `████████░░` 76% | 53/70 exercises solved |
 
 ## Modules
 
@@ -20,11 +20,11 @@ _Generated 2026-12-13 by `aicg org completeness`._
 | `mod-103-features-feature-stores-and-parity` | ✅ Complete | 24,569 | 9 | 5 | — | 5/5 |
 | `mod-104-candidate-generation-and-ann-retrieval` | ✅ Complete | 31,234 | 10 | 5 | — | 5/5 |
 | `mod-105-deep-ranking-models-and-multitask` | ✅ Complete | 39,452 | 12 | 6 | — | 6/6 |
-| `mod-106-sequential-and-session-recsys` | ✅ Complete | 27,068 | 11 | 5 | — | 0/5 |
-| `mod-107-learning-to-rank-and-counterfactual-eval` | ✅ Complete | 30,975 | 11 | 5 | — | 0/5 |
-| `mod-108-bandits-rl-and-exploration` | ✅ Complete | 32,381 | 10 | 5 | — | 0/5 |
-| `mod-109-llm-and-generative-recsys` | ✅ Complete | 17,900 | 7 | 5 | — | 0/5 |
-| `mod-110-evaluation-and-online-experimentation` | ✅ Complete | 35,440 | 9 | 6 | — | 0/6 |
+| `mod-106-sequential-and-session-recsys` | ✅ Complete | 27,068 | 11 | 5 | — | 5/5 |
+| `mod-107-learning-to-rank-and-counterfactual-eval` | ✅ Complete | 30,975 | 11 | 5 | — | 5/5 |
+| `mod-108-bandits-rl-and-exploration` | ✅ Complete | 32,381 | 10 | 5 | — | 5/5 |
+| `mod-109-llm-and-generative-recsys` | ✅ Complete | 17,900 | 7 | 5 | — | 5/5 |
+| `mod-110-evaluation-and-online-experimentation` | ✅ Complete | 35,440 | 9 | 6 | — | 6/6 |
 | `mod-111-serving-mlops-and-continuous-training` | ✅ Complete | 27,854 | 8 | 5 | — | 0/5 |
 | `mod-112-fairness-diversity-and-responsible-recsys` | ✅ Complete | 31,082 | 10 | 7 | — | 0/7 |
 | `mod-113-staff-scope-recsys-program-leadership` | ✅ Complete | 29,392 | 9 | 5 | — | 0/5 |
