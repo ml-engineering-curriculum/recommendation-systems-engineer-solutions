@@ -4,12 +4,12 @@ ML Engineering Curriculum · Level 40 · [learning](https://github.com/ml-engine
 
 _Generated 2026-12-20 by `aicg org completeness`._
 
-**Overall: 96%**
+**Overall: 100%**
 
 | | Progress | Count |
 |---|---|---|
 | Learning | `██████████` 100% | 13/13 modules complete |
-| Solutions | `█████████░` 93% | 65/70 exercises solved |
+| Solutions | `██████████` 100% | 70/70 exercises solved |
 
 ## Modules
 
@@ -27,7 +27,7 @@ _Generated 2026-12-20 by `aicg org completeness`._
 | `mod-110-evaluation-and-online-experimentation` | ✅ Complete | 35,440 | 9 | 6 | — | 6/6 |
 | `mod-111-serving-mlops-and-continuous-training` | ✅ Complete | 27,854 | 8 | 5 | — | 5/5 |
 | `mod-112-fairness-diversity-and-responsible-recsys` | ✅ Complete | 31,082 | 10 | 7 | — | 7/7 |
-| `mod-113-staff-scope-recsys-program-leadership` | ✅ Complete | 29,392 | 9 | 5 | — | 0/5 |
+| `mod-113-staff-scope-recsys-program-leadership` | ✅ Complete | 29,392 | 9 | 5 | — | 5/5 |
 
 ## How this is calculated
 
