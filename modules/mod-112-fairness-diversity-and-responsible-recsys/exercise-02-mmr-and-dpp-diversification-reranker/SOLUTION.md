@@ -235,7 +235,7 @@ queries (not over users within a query).
 | **NDCG@K** | ↑ | Utility retained after reranking. |
 | **ILD@K** (intra-list distance) | ↑ | `(2 / K(K−1)) · Σ_{i<j ∈ S} (1 − sim(i, j))`. |
 | **α-NDCG@K** (Clarke et al., SIGIR 2008) | ↑ | Novelty-aware NDCG penalising subtopic redundancy. |
-| **Category coverage@K** | ↑ | `|{category(i): i ∈ S}| / K`. |
+| **Category coverage@K** | ↑ | `\|{category(i): i ∈ S}\| / K`. |
 
 A **single tuning point** is not a report. Produce the Pareto
 frontier over the slate quality–diversity trade-off:
