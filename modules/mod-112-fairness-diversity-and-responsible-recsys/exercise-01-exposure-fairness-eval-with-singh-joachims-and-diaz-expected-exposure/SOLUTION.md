@@ -219,15 +219,31 @@ def group_exposure(eps: np.ndarray, groups: np.ndarray, g: int) -> float:
 
 
 def disparate_treatment(eps: np.ndarray, rel: np.ndarray, groups: np.ndarray) -> dict:
-    """Return per-group exposure/merit and the DTr gap."""
+    """Return per-group exposure/merit and the DTr gap.
+
+    A group with zero merit has an undefined exposure/merit ratio. If
+    its exposure is also zero the group is degenerate and omitted from
+    the gap; if its exposure is positive the ratio is infinite and the
+    gap is reported as ``inf`` — exposure allocated to a zero-merit
+    group is a fairness violation, not a case to silently drop.
+    """
     out = {}
     for g in np.unique(groups):
         mask = groups == g
         merit = float(rel[mask].sum())
         exp_g = float(eps[mask].sum())
-        out[int(g)] = {"exposure": exp_g, "merit": merit, "ratio": exp_g / merit if merit > 0 else np.inf}
-    ratios = [v["ratio"] for v in out.values() if np.isfinite(v["ratio"])]
-    out["gap"] = max(ratios) - min(ratios) if ratios else 0.0
+        if merit > 0:
+            ratio = exp_g / merit
+        else:
+            ratio = np.inf if exp_g > 0 else np.nan
+        out[int(g)] = {"exposure": exp_g, "merit": merit, "ratio": ratio}
+    ratios = [v["ratio"] for v in out.values() if not np.isnan(v["ratio"])]
+    if not ratios:
+        out["gap"] = 0.0
+    elif any(np.isinf(r) for r in ratios):
+        out["gap"] = float("inf")
+    else:
+        out["gap"] = max(ratios) - min(ratios)
     return out
 
 

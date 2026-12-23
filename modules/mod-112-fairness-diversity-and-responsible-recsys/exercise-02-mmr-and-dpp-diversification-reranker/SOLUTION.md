@@ -294,9 +294,15 @@ the surface's stated product goal.
    scores and distinct embeddings, `mmr(..., lam=0)` must pick
    items that minimise max pairwise similarity — a geometry test
    on a synthetic 2D fixture is easy to verify.
-3. **DPP greedy monotonicity.** Each selected item strictly
-   increases `log det(L_S)` (or the Cholesky update is wrong).
-   Assert this in a unit test.
+3. **DPP Cholesky-update consistency.** The sequence of marginal
+   gains `log(d_j²)` computed by the incremental update must sum
+   to `log det(L_S)` recomputed directly from the kernel on the
+   returned subset. (The *total* `log det(L_S)` is not monotone in
+   subset size for this fixed-size MAP decoder: with orthogonal
+   unit embeddings, scores `[1, 0]` and `θ=1`, the shifted quality
+   vector is `[1, e⁻¹]`, giving a one-item log-det of 0 and a
+   two-item log-det of `−2`. The invariant to assert is the
+   Cholesky arithmetic, not sequence monotonicity.)
 4. **Numerical stability.** Scores with large magnitude must not
    NaN the quality vector `q`. The shift by `scores.max()` in the
    DPP implementation is load-bearing.

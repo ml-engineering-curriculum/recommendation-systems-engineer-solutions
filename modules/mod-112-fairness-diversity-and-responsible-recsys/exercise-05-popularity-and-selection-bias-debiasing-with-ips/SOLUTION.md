@@ -162,34 +162,53 @@ Three estimators for off-policy value of a candidate policy
 import numpy as np
 
 
+def _clipped_ratio(pi_new: np.ndarray, pi_log: np.ndarray, clip: float) -> np.ndarray:
+    """Return min(π_new / π_log, clip), treating π_log = 0 as the clip
+    limit. Clipping the *ratio* preserves weights whose true ratio is
+    already below ``clip`` — flooring ``π_log`` at ``1 / clip`` would
+    distort them (e.g. ``π_new = π_log = 1e-3`` with ``clip = 100``
+    gives ratio 1 under this definition, not 0.1).
+    """
+    pi_log = np.asarray(pi_log, dtype=float)
+    pi_new = np.asarray(pi_new, dtype=float)
+    ratio = np.full_like(pi_new, clip, dtype=float)
+    mask = pi_log > 0
+    ratio[mask] = pi_new[mask] / pi_log[mask]
+    return np.minimum(ratio, clip)
+
+
 def ips(reward: np.ndarray, pi_new: np.ndarray, pi_log: np.ndarray, clip: float = 100.0) -> float:
     """Unbiased, high variance. Report with its own CI."""
-    w = np.minimum(pi_new / np.maximum(pi_log, 1.0 / clip), clip)
+    w = _clipped_ratio(pi_new, pi_log, clip)
     return float((w * reward).mean())
 
 
 def snips(reward: np.ndarray, pi_new: np.ndarray, pi_log: np.ndarray, clip: float = 100.0) -> float:
     """Self-normalised IPS: biased, lower variance, usually
     the right default for practical reporting."""
-    w = np.minimum(pi_new / np.maximum(pi_log, 1.0 / clip), clip)
+    w = _clipped_ratio(pi_new, pi_log, clip)
     s = w.sum()
     return float((w * reward).sum() / s) if s > 0 else float("nan")
 
 
 def doubly_robust(
-    reward: np.ndarray,
-    pi_new: np.ndarray,
-    pi_log: np.ndarray,
-    r_hat: np.ndarray,        # estimated reward from a regression model (direct method)
+    reward: np.ndarray,            # (N,) observed reward for the logged action
+    pi_new: np.ndarray,            # (N,) π_new(a_n | x_n) — target policy at logged action
+    pi_log: np.ndarray,            # (N,) π_log(a_n | x_n) — logging propensity at logged action
+    r_hat_logged: np.ndarray,      # (N,) r̂(x_n, a_n) — direct-model prediction at logged action
+    direct_value: np.ndarray,      # (N,) Σ_a π_new(a | x_n) · r̂(x_n, a) — direct term under π_new
     clip: float = 100.0,
 ) -> float:
-    """DR = direct + IPS-correction on residual.
+    """DR = direct value under π_new + IPS-correction on the residual.
 
-    Dudík, Langford, Li (2011). Unbiased if either the propensity
-    or the direct model is correct; variance lower than plain IPS.
+    Dudík, Langford, Li (2011). Unbiased if either the propensity or
+    the direct model is correct; variance lower than plain IPS. The
+    direct term must be integrated over actions under the *target*
+    policy, not simply evaluated at the logged action — those are
+    only equal when π_new is deterministic and matches the log.
     """
-    w = np.minimum(pi_new / np.maximum(pi_log, 1.0 / clip), clip)
-    return float((r_hat + w * (reward - r_hat)).mean())
+    w = _clipped_ratio(pi_new, pi_log, clip)
+    return float((direct_value + w * (reward - r_hat_logged)).mean())
 ```
 
 **Effective Sample Size (ESS)** is the diagnostic that makes IPS
