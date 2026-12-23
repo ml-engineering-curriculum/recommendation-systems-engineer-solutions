@@ -14,3 +14,4 @@
 | 2026-12-18 | `fill-mod-109-llm-and-generative-recsys-solutions` | `mod-109-llm-and-generative-recsys` | Fill mod-109-llm-and-generative-recsys module exercise solutions |
 | 2026-12-19 | `fill-mod-110-evaluation-and-online-experimentation-solutions` | `mod-110-evaluation-and-online-experimentation` | Fill mod-110-evaluation-and-online-experimentation module exercise solutions |
 | 2026-12-21 | `fill-mod-111-serving-mlops-and-continuous-training-solutions` | `mod-111-serving-mlops-and-continuous-training` | Fill mod-111-serving-mlops-and-continuous-training module exercise solutions |
+| 2026-12-22 | `fill-mod-112-fairness-diversity-and-responsible-recsys-solutions` | `mod-112-fairness-diversity-and-responsible-recsys` | Fill mod-112-fairness-diversity-and-responsible-recsys module exercise solutions |
