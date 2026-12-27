@@ -421,7 +421,7 @@ A reference-quality submission scores **≥ 14/18** with no zero rows.
   contract.
   <https://mlcommons.org/benchmarks/training/>
 - **Criteo 1 TB Click Logs** — the 24-day dataset.
-  <https://ailab.criteo.com/download-criteo-1tb-click-logs-dataset/>
+  <https://huggingface.co/datasets/criteo/CriteoClickLogs>
 - **Criteo Display Advertising Challenge (Kaggle)** — the smaller
   fixture most learners should use first.
   <https://www.kaggle.com/competitions/criteo-display-ad-challenge/>
